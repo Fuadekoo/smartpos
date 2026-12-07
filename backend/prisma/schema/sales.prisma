@@ -83,6 +83,7 @@ model Sale {
   loyaltyTransactions LoyaltyTransaction[]
   cashTransactions    CashTransaction[]
   invoices            Invoice[]
+  cardPayments        CardPayment[]
 
   @@index([branchId, status, completedAt])
   @@index([cashierId, completedAt])
@@ -162,6 +163,8 @@ model Payment {
   reference      String?             @db.VarChar(100) // bank / mobile money transaction id
   provider       String?             @db.VarChar(50) // e.g. mobile money operator
   status         PaymentRecordStatus @default(COMPLETED)
+  /// Set when the tender was charged through the card gateway.
+  cardPaymentId  String?             @unique @db.Uuid
   receivedById   String              @db.Uuid
   cashShiftId    String?             @db.Uuid
   paidAt         DateTime            @default(now())
@@ -171,6 +174,7 @@ model Payment {
   saleReturn SaleReturn? @relation(fields: [saleReturnId], references: [id], onDelete: Restrict)
   receivedBy User        @relation(fields: [receivedById], references: [id], onDelete: Restrict)
   cashShift  CashShift?  @relation(fields: [cashShiftId], references: [id], onDelete: Restrict)
+  cardPayment CardPayment? @relation(fields: [cardPaymentId], references: [id], onDelete: Restrict)
 
   @@index([saleId])
   @@index([method, paidAt])

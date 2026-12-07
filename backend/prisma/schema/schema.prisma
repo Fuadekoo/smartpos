@@ -12,6 +12,7 @@
 //   inventory.prisma     stock levels, batches, movements, adjustments, transfers
 //   customers.prisma     customers, credit ledger, payments, loyalty
 //   sales.prisma         sales, line items, payments, returns
+//   payments.prisma      card payments through a payment gateway + their audit events
 //   purchasing.prisma    suppliers, purchase orders, receipts, returns, payments
 //   expenses.prisma      expense categories and expenses
 //   cash.prisma          cash registers, shifts, cash movements

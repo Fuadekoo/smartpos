@@ -86,6 +86,7 @@ model User {
   salesCancelled        Sale[]            @relation("SaleCancelledBy")
   salesCancelAuthorized Sale[]            @relation("SaleCancelAuthorizedBy")
   payments              Payment[]
+  cardPayments          CardPayment[]     @relation("CardPaymentInitiatedBy")
   saleReturnsProcessed  SaleReturn[]      @relation("ReturnProcessedBy")
   saleReturnsAuthorized SaleReturn[]      @relation("ReturnAuthorizedBy")
   purchasesCreated      Purchase[]        @relation("PurchaseCreatedBy")

@@ -1,0 +1,106 @@
+// -----------------------------------------------------------------------------
+// Card payments through a payment gateway (Visa Acceptance Solutions / Cybersource,
+// or the offline mock provider).
+//
+// A CardPayment belongs to an order: a POS cart (a HELD Sale) until the approved
+// payment completes it. The completed sale then carries a CARD tender row
+// (Payment.cardPaymentId) pointing back here.
+//
+// PCI: the server never sees a card number or CVV. Card entry happens in the
+// gateway's hosted fields; only a one-time token reaches the API, and only the
+// last four digits are stored.
+// -----------------------------------------------------------------------------
+
+/// PENDING → APPROVED | DECLINED | FAILED
+/// APPROVED → VOIDED | PARTIALLY_REFUNDED | REFUNDED
+/// PARTIALLY_REFUNDED → PARTIALLY_REFUNDED | REFUNDED
+/// FAILED → APPROVED only when the gateway later reports a late approval
+/// (then the orphaned approval is voided automatically).
+enum CardPaymentStatus {
+  PENDING
+  APPROVED
+  DECLINED
+  FAILED
+  VOIDED
+  PARTIALLY_REFUNDED
+  REFUNDED
+}
+
+/// Which gateway environment created the record. Sandbox and production data
+/// live in separate databases; the API refuses to start on a database that
+/// holds payments from the other environment.
+enum PaymentEnvironment {
+  SANDBOX
+  PRODUCTION
+}
+
+enum CardPaymentEventType {
+  CREATED
+  STATUS_CHANGED
+  PROVIDER_ERROR
+  SALE_COMPLETION_FAILED
+  REFUND
+  WEBHOOK
+  RECONCILIATION
+}
+
+model CardPayment {
+  id             String             @id @default(uuid()) @db.Uuid
+  /// The order (POS cart / sale) this payment pays for.
+  saleId         String             @db.Uuid
+  amount         Decimal            @db.Decimal(14, 2)
+  currency       String             @db.Char(3)
+  status         CardPaymentStatus  @default(PENDING)
+  /// "visa-acceptance" or "mock".
+  provider       String             @db.VarChar(30)
+  environment    PaymentEnvironment
+  /// Gateway transaction id (Cybersource payment id).
+  providerTxnId  String?            @unique @db.VarChar(64)
+  authCode       String?            @db.VarChar(16)
+  /// Last four digits only. Never store more of the card number.
+  maskedPan      String?            @db.VarChar(4)
+  cardBrand      String?            @db.VarChar(20)
+  idempotencyKey String             @unique @db.VarChar(100)
+  errorCode      String?            @db.VarChar(64)
+  errorMessage   String?            @db.VarChar(255)
+  refundedAmount Decimal            @default(0) @db.Decimal(14, 2)
+  /// Non-card tenders (e.g. cash) that complete the sale together with this payment.
+  otherTenders   Json?
+  note           String?            @db.VarChar(500)
+  initiatedById  String             @db.Uuid
+  approvedAt     DateTime?
+  createdAt      DateTime           @default(now())
+  updatedAt      DateTime           @updatedAt
+
+  sale        Sale               @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  initiatedBy User               @relation("CardPaymentInitiatedBy", fields: [initiatedById], references: [id], onDelete: Restrict)
+  tender      Payment?
+  events      CardPaymentEvent[]
+
+  @@index([saleId])
+  @@index([status, createdAt])
+  @@index([createdAt])
+  @@map("card_payments")
+}
+
+/// Append-only audit trail: every status change, provider error and webhook.
+model CardPaymentEvent {
+  id            String               @id @default(uuid()) @db.Uuid
+  /// Null for a webhook that matched no payment.
+  cardPaymentId String?              @db.Uuid
+  type          CardPaymentEventType
+  /// API | PROVIDER | WEBHOOK | RECONCILIATION | SYSTEM
+  source        String               @db.VarChar(20)
+  fromStatus    CardPaymentStatus?
+  toStatus      CardPaymentStatus?
+  /// Webhook notification id: makes webhook processing idempotent.
+  externalId    String?              @unique @db.VarChar(100)
+  message       String?              @db.VarChar(500)
+  payload       Json?
+  createdAt     DateTime             @default(now())
+
+  cardPayment CardPayment? @relation(fields: [cardPaymentId], references: [id], onDelete: Restrict)
+
+  @@index([cardPaymentId, createdAt])
+  @@map("card_payment_events")
+}
