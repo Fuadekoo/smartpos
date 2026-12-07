@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Banknote,
+  CloudOff,
   ListRestart,
   PauseCircle,
   Percent,
@@ -54,7 +55,15 @@ import { Spinner } from "@/components/ui/spinner";
 import { useActiveBranch } from "@/hooks/use-active-branch";
 import { useT } from "@/hooks/use-t";
 import { ApiError, errorMessage, newIdempotencyKey } from "@/lib/api/client";
-import { posApi, type ProductSummary, type SaleSummary, type Tender } from "@/lib/api/pos";
+import {
+  posApi,
+  type ProductSummary,
+  type Receipt,
+  type SaleSummary,
+  type Tender,
+} from "@/lib/api/pos";
+import { buildOfflineSale } from "@/lib/offline/offline-sale";
+import { useOfflineStore } from "@/stores/offline-store";
 import { formatMoney } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
@@ -107,11 +116,17 @@ function Register({ branchId }: { branchId: string }) {
   const searchRef = useRef<ProductSearchHandle>(null);
 
   const pos = usePosCart(branchId);
-  const { cart, update, quote } = pos;
+  const { cart, update, quote, offline } = pos;
+  const user = useAuthStore((s) => s.user);
 
   const [paying, setPaying] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
-  const [completed, setCompleted] = useState<{ id: string; change: string } | null>(null);
+  const [completed, setCompleted] = useState<{
+    id: string;
+    change: string;
+    /** Offline sale: the receipt printed from this device. */
+    receipt?: Receipt;
+  } | null>(null);
   const [customerOpen, setCustomerOpen] = useState(false);
   const [heldOpen, setHeldOpen] = useState(false);
   const [holdOpen, setHoldOpen] = useState(false);
@@ -124,8 +139,16 @@ function Register({ branchId }: { branchId: string }) {
     queryKey: ["cash-shifts", "current"],
     queryFn: posApi.currentShift,
     staleTime: 60_000,
+    enabled: !offline,
   });
-  const openShift = shift.data ?? null;
+  // The last shift seen online, so offline sales know a shift is open.
+  const cachedShift = useOfflineStore((s) => (user ? s.shifts[user.id] : undefined));
+  const setCachedShift = useOfflineStore((s) => s.setShift);
+  useEffect(() => {
+    if (shift.isSuccess && user) setCachedShift(user.id, shift.data ?? null);
+  }, [shift.isSuccess, shift.data, user, setCachedShift]);
+  const openShift = shift.data ?? (offline || shift.isError ? (cachedShift ?? null) : null);
+  const shiftLoading = shift.isPending && !offline && cachedShift === undefined;
   const shiftElsewhere = openShift && openShift.branch.id !== branchId;
 
   const focusSearch = useCallback(() => searchRef.current?.focus(), []);
@@ -167,7 +190,13 @@ function Register({ branchId }: { branchId: string }) {
       void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
       void queryClient.invalidateQueries({ queryKey: ["cash-shifts"] });
     },
-    onError: (error) => {
+    onError: (error, { tenders, key }) => {
+      // The server couldn't be reached: keep the sale on this device. It is sent
+      // later with the same key, so if it did get through it is not recorded twice.
+      if (error instanceof ApiError && (error.status === 0 || error.status >= 502)) {
+        saveOffline(tenders, key);
+        return;
+      }
       // A rejected sale didn't happen: the next attempt gets a fresh key.
       // Network/server errors keep the key so a retry can't charge twice.
       if (error instanceof ApiError && error.status >= 400 && error.status < 500) {
@@ -184,30 +213,67 @@ function Register({ branchId }: { branchId: string }) {
     },
   });
 
+  // --- Offline sale: saved on this device, synced when the server is back --------
+  const addOfflineSale = useOfflineStore((s) => s.addSale);
+  const nextOfflineNumber = useOfflineStore((s) => s.nextNumber);
+  function saveOffline(tenders: Tender[], key: string) {
+    if (!quote || !user) return;
+    const pack = pos.pack;
+    if ((pack?.settings.requireOpenShift ?? true) && !openShift) {
+      setPayError(
+        "No open cash shift is known on this device. Reconnect to open a shift before selling offline.",
+      );
+      return;
+    }
+    const at = new Date();
+    const sale = buildOfflineSale({
+      id: key,
+      number: nextOfflineNumber(pack?.branch.code ?? "POS", at),
+      at,
+      user: { id: user.id, fullName: user.fullName },
+      context: toSaleContext(cart, branchId),
+      note: cart.note || null,
+      tenders,
+      quote,
+      pack,
+      customer: cart.customer,
+    });
+    addOfflineSale(sale);
+    pos.clear();
+    setPaying(false);
+    setPayError(null);
+    setCompleted({ id: sale.id, change: sale.change, receipt: sale.receipt });
+    toast.warning(`Saved offline as ${sale.number}`, {
+      description: "It will be sent to the server automatically when the connection returns.",
+    });
+  }
+
   // --- Pay by card (payment gateway) ----------------------------------------------
   const cardConfig = useCardConfig();
-  const cardGateway: CardGateway | null = cardConfig.data?.enabled
-    ? {
-        saleContext: () => ({ ...toSaleContext(cart, branchId), note: cart.note || null }),
-        onPaid: (saleId) => {
-          pos.clear();
-          setPaying(false);
-          setPayError(null);
-          void salesApi
-            .get(saleId)
-            .then((sale) => setCompleted({ id: sale.id, change: sale.totals.changeDue }))
-            .catch(() => setCompleted({ id: saleId, change: "0.00" }));
-          void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
-          void queryClient.invalidateQueries({ queryKey: ["cash-shifts"] });
-        },
-      }
-    : null;
+  const cardGateway: CardGateway | null =
+    cardConfig.data?.enabled && !offline
+      ? {
+          saleContext: () => ({ ...toSaleContext(cart, branchId), note: cart.note || null }),
+          onPaid: (saleId) => {
+            pos.clear();
+            setPaying(false);
+            setPayError(null);
+            void salesApi
+              .get(saleId)
+              .then((sale) => setCompleted({ id: sale.id, change: sale.totals.changeDue }))
+              .catch(() => setCompleted({ id: saleId, change: "0.00" }));
+            void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+            void queryClient.invalidateQueries({ queryKey: ["cash-shifts"] });
+          },
+        }
+      : null;
 
   function submitPayment(tenders: Tender[]) {
     const key = cart.checkoutKey ?? newIdempotencyKey();
     if (!cart.checkoutKey) update((c) => ({ ...c, checkoutKey: key }));
     setPayError(null);
-    checkout.mutate({ tenders, key });
+    if (offline) saveOffline(tenders, key);
+    else checkout.mutate({ tenders, key });
   }
 
   const canPay = cart.lines.length > 0 && pos.quoteIsCurrent && !pos.quoteError;
@@ -310,7 +376,7 @@ function Register({ branchId }: { branchId: string }) {
       } else if (e.key === "F4") {
         e.preventDefault();
         setCustomerOpen(true);
-      } else if (e.key === "F8" && cart.lines.length > 0) {
+      } else if (e.key === "F8" && cart.lines.length > 0 && !offline) {
         e.preventDefault();
         setHoldOpen(true);
       } else if (e.key === "F9" || e.key === "F12") {
@@ -329,6 +395,7 @@ function Register({ branchId }: { branchId: string }) {
     shiftOpen,
     completed,
     cart.lines.length,
+    offline,
     startPayment,
     focusSearch,
   ]);
@@ -338,16 +405,30 @@ function Register({ branchId }: { branchId: string }) {
 
   return (
     <div className="flex flex-col gap-4 lg:h-[calc(100svh-7.5rem)]">
+      {offline && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-sm text-amber-900 dark:text-amber-200"
+        >
+          <CloudOff className="size-4 shrink-0" aria-hidden="true" />
+          <span className="font-medium">Offline mode.</span>
+          <span>
+            {pos.pack
+              ? `Selling from the product list saved ${timeAgo(t, pos.pack.generatedAt)}. Sales are kept on this device and synced automatically.`
+              : "No product list is saved on this till yet: connect to the server once to download it."}
+          </span>
+        </div>
+      )}
       {/* Shift status */}
       <div
         className={cn(
           "flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border px-4 py-2.5 text-sm",
-          !openShift && !shift.isPending && "border-amber-500/40 bg-amber-500/10",
+          !openShift && !shiftLoading && "border-amber-500/40 bg-amber-500/10",
         )}
         role="status"
       >
         <WalletCards className="size-4 text-muted-foreground" aria-hidden="true" />
-        {shift.isPending ? (
+        {shiftLoading ? (
           <Skeleton className="h-4 w-64" />
         ) : openShift ? (
           <span>
@@ -371,7 +452,7 @@ function Register({ branchId }: { branchId: string }) {
           </span>
         )}
         <div className="ml-auto flex items-center gap-2">
-          {!openShift && !shift.isPending && canOpenShift && (
+          {!openShift && !shiftLoading && canOpenShift && (
             <Button size="sm" onClick={() => setShiftOpen(true)}>
               <Banknote /> {t("pos.shift.open")}
             </Button>
@@ -529,12 +610,12 @@ function Register({ branchId }: { branchId: string }) {
             <div className="grid w-full grid-cols-2 gap-2">
               <Button
                 variant="outline"
-                disabled={cart.lines.length === 0}
+                disabled={cart.lines.length === 0 || offline}
                 onClick={() => setHoldOpen(true)}
               >
                 <PauseCircle /> {t("pos.hold")} <Kbd className="ml-auto">F8</Kbd>
               </Button>
-              <Button variant="outline" onClick={() => setHeldOpen(true)}>
+              <Button variant="outline" disabled={offline} onClick={() => setHeldOpen(true)}>
                 <ListRestart /> {t("pos.heldSales")}
               </Button>
             </div>
@@ -556,12 +637,15 @@ function Register({ branchId }: { branchId: string }) {
           error={payError}
           onSubmit={submitPayment}
           card={cardGateway}
+          offline={offline}
         />
       )}
 
       <ReceiptDialog
         saleId={completed?.id ?? null}
         change={completed?.change}
+        receipt={completed?.receipt}
+        title={completed?.receipt ? "Sale saved offline" : undefined}
         autoPrint
         onClose={() => {
           setCompleted(null);
@@ -570,6 +654,7 @@ function Register({ branchId }: { branchId: string }) {
       />
 
       <CustomerPicker
+        branchId={branchId}
         open={customerOpen}
         onOpenChange={setCustomerOpen}
         current={cart.customer}

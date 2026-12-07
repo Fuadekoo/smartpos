@@ -1,6 +1,7 @@
 import type { Request, Response } from 'express';
 import type { ValidatedRequest } from '../middleware/validate.js';
 import { posService } from '../services/pos.service.js';
+import { posOfflineService } from '../services/posOffline.service.js';
 import { AppError } from '../utils/AppError.js';
 import { sendCreated, sendNoContent, sendPaginated, sendSuccess } from '../utils/apiResponse.js';
 import { getRequestContext, requireUser } from '../utils/requestContext.js';
@@ -13,6 +14,7 @@ import type {
   holdCartSchema,
   lineInputSchema,
   listCartsQuerySchema,
+  offlinePackQuerySchema,
   quoteSchema,
   updateCartItemSchema,
   updateCartSchema,
@@ -43,6 +45,13 @@ function sendCheckout(res: Response, result: { sale: unknown; replayed: boolean 
 export const posController = {
   async quote(req: ValidatedRequest<{ body: typeof quoteSchema }>, res: Response) {
     sendSuccess(res, await posService.quote(req.body, requireUser(req)));
+  },
+
+  async offlinePack(
+    req: ValidatedRequest<{ query: typeof offlinePackQuerySchema }>,
+    res: Response,
+  ) {
+    sendSuccess(res, await posOfflineService.pack(req.query, requireUser(req)));
   },
 
   async checkout(req: ValidatedRequest<{ body: typeof checkoutSchema }>, res: Response) {

@@ -66,6 +66,17 @@ Cancelling a sale voids the card charge, and a return with refund method **Card*
 
 While `PAYMENT_ENV=sandbox`, a yellow **TEST MODE** banner is shown, and **Card payments → Test cards** lists the official sandbox cards. Code lives in `backend/src/services/payments/` (providers), `backend/src/services/cardPayment.service.ts` (flow) and `frontend/components/payments/`.
 
+## Selling offline
+
+The POS keeps working when the server or the internet is down, once a till has loaded it online.
+
+- **Product list on the till:** while online, each till downloads products, prices, price rules, customers and receipt details for its branch (`GET /api/v1/pos/offline-pack`), every 5 minutes. It is kept in the browser's localStorage.
+- **Offline sales:** while offline, the till calculates prices with the same rules as the server. Cash, mobile money, bank transfer, cheque and "other" are accepted. **Card** and **customer credit** need the server, so they are hidden. Each sale is saved on the device with a temporary receipt number (`OFF-<branch>-<MMDD>-0001`).
+- **Sync:** when the server can be reached again, saved sales are sent automatically, oldest first, through the normal checkout. Each sale carries its own idempotency key, so a sale is never recorded twice. The server prices each sale again, deducts stock and assigns the real receipt number.
+- **Header badge:** shows Online, Offline, or how many sales are waiting to sync. Clicking it lists waiting, failed and recently synced sales, with receipts. A sale the server refuses (out of stock, or the shift was closed) is marked **Needs attention**, with the reason and a **Retry** button.
+- **Before selling offline:** the cashier must have opened a shift while online, if the branch requires shifts. Holding and resuming sales need the server.
+- **Reload while offline:** this works in production builds only. A service worker (`public/sw.js`) keeps the app's files on the device; API data is never cached by it. The till must have been opened online once after deployment. `next dev` does not register the service worker. To test offline in development, keep the page open and stop the backend, or switch the browser's DevTools Network panel to "Offline".
+
 ## Deployment
 
 - **API:** Docker. `backend/docker-compose.yml` runs PostgreSQL, the migrations and seed, and the API. See the [backend README](backend/README.md#deployment).

@@ -1,6 +1,7 @@
 import { AuthGate } from "@/components/auth/auth-gate";
 import { AppShellSkeleton } from "@/components/layout/app-shell-skeleton";
 import { AppSidebar } from "@/components/layout/app-sidebar";
+import { OfflineProvider } from "@/components/offline/offline-provider";
 import { SiteHeader } from "@/components/layout/site-header";
 import { TestModeBanner } from "@/components/payments/test-mode-banner";
 import { RealtimeProvider } from "@/components/realtime/realtime-provider";
@@ -10,6 +11,7 @@ export default function AppLayout({ children }: LayoutProps<"/">) {
   return (
     <AuthGate fallback={<AppShellSkeleton />}>
       <RealtimeProvider />
+      <OfflineProvider />
       <SidebarProvider>
         <a
           href="#main"

@@ -4,6 +4,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LanguageSwitcher } from "@/components/layout/language-switcher";
 import { NotificationBell } from "@/components/layout/notification-bell";
+import { SyncStatus } from "@/components/offline/sync-status";
 import { ThemeToggle } from "@/components/layout/theme-toggle";
 import {
   Breadcrumb,
@@ -67,6 +68,7 @@ export function SiteHeader() {
         </BreadcrumbList>
       </Breadcrumb>
       <div className="flex items-center gap-1">
+        <SyncStatus />
         <NotificationBell />
         <LanguageSwitcher />
         <ThemeToggle />

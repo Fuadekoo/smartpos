@@ -1,6 +1,7 @@
 /** Point-of-sale endpoints: product lookup, quotes, checkout, held carts, receipts, shifts. */
 import type { ProductPackaging } from "@/lib/api/catalog";
 import { api, type QueryParams } from "@/lib/api/client";
+import type { OfflinePack } from "@/lib/offline/types";
 
 type Money = string;
 
@@ -347,6 +348,9 @@ export const posApi = {
     ),
   lookup: (code: string, branchId: string) =>
     api.get<ProductLookup>("/products/lookup", { code, branchId }),
+
+  /** Catalog, prices, customers and settings for selling while offline. */
+  offlinePack: (branchId: string) => api.get<OfflinePack>("/pos/offline-pack", { branchId }),
 
   quote: (ctx: SaleContext, signal?: AbortSignal) => api.post<Quote>("/pos/quote", ctx, { signal }),
   checkout: (

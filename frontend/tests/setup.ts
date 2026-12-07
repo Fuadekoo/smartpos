@@ -1,6 +1,8 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterEach, vi } from "vitest";
+import { useConnectivityStore } from "@/stores/connectivity-store";
+import { useOfflineStore } from "@/stores/offline-store";
 
 // jsdom lacks these browser APIs used by Radix UI, Recharts and the sidebar.
 class ResizeObserverStub {
@@ -44,4 +46,8 @@ vi.mock("next/navigation", () => ({
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  // Connectivity and the offline queue are app-wide: start every test online and empty.
+  useConnectivityStore.setState({ online: true, offlineSince: null });
+  useOfflineStore.setState({ sales: [], shifts: {}, counters: {}, packs: {} });
+  localStorage.clear();
 });

@@ -65,6 +65,14 @@ export const branchRepository = {
     });
   },
 
+  /** Branch details printed on receipts. */
+  findReceiptInfo(id: string, db: Db = prisma) {
+    return db.branch.findUnique({
+      where: { id },
+      select: { id: true, code: true, name: true, address: true, phone: true, tinNumber: true },
+    });
+  },
+
   async activeIds(db: Db = prisma): Promise<string[]> {
     return (await db.branch.findMany({ where: { isActive: true }, select: { id: true } })).map(
       (b) => b.id,

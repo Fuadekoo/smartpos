@@ -1,4 +1,11 @@
-import { api, refreshAccessToken, takeRefreshedProfile } from "@/lib/api/client";
+import {
+  api,
+  lastRefreshFailedOffline,
+  refreshAccessToken,
+  takeRefreshedProfile,
+} from "@/lib/api/client";
+import { cachedProfile, forgetCachedProfile, rememberProfile } from "@/lib/offline/profile-cache";
+import { clearOfflineCaches } from "@/stores/offline-store";
 import type { LoginResponse, Profile } from "@/lib/api/types";
 import { queryClient } from "@/lib/query-client";
 import { useAuthStore } from "@/stores/auth-store";
@@ -11,6 +18,7 @@ export async function login(identifier: string, password: string): Promise<Profi
   );
   queryClient.clear();
   useAuthStore.getState().setSession(res.accessToken, res.user);
+  rememberProfile(res.user);
   return res.user;
 }
 
@@ -26,12 +34,18 @@ export function bootstrapSession(): Promise<void> {
     if (store.status === "authenticated") return;
     const token = await refreshAccessToken();
     if (!token) {
-      useAuthStore.getState().clearSession();
+      // Server unreachable (not a rejected session): keep selling offline as the
+      // last user signed in on this device. The API still requires a real token,
+      // which is fetched as soon as the connection returns.
+      const offlineUser = lastRefreshFailedOffline() ? cachedProfile() : null;
+      if (offlineUser) useAuthStore.getState().setOfflineSession(offlineUser);
+      else useAuthStore.getState().clearSession();
       return;
     }
     try {
       const user = takeRefreshedProfile() ?? (await api.get<Profile>("/auth/me"));
       useAuthStore.getState().setSession(token, user);
+      rememberProfile(user);
     } catch {
       useAuthStore.getState().clearSession();
     }
@@ -45,6 +59,7 @@ export function bootstrapSession(): Promise<void> {
 export async function reloadProfile(): Promise<Profile> {
   const user = await api.get<Profile>("/auth/me");
   useAuthStore.getState().setUser(user);
+  rememberProfile(user);
   return user;
 }
 
@@ -54,6 +69,7 @@ export async function changePassword(currentPassword: string, newPassword: strin
     newPassword,
   });
   useAuthStore.getState().setSession(res.accessToken, res.user);
+  rememberProfile(res.user);
   return res.user;
 }
 
@@ -64,6 +80,8 @@ export async function logout(everywhere = false): Promise<void> {
     // Signing out locally still matters if the server call fails.
   } finally {
     queryClient.clear();
+    forgetCachedProfile();
+    clearOfflineCaches();
     useAuthStore.getState().clearSession("logout");
   }
 }

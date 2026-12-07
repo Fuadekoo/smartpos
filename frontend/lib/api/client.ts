@@ -1,4 +1,5 @@
 import { useAuthStore } from "@/stores/auth-store";
+import { useConnectivityStore } from "@/stores/connectivity-store";
 import type { ErrorEnvelope, Paginated, Profile, SuccessEnvelope, TokenResponse } from "./types";
 
 /**
@@ -129,15 +130,35 @@ export function takeRefreshedProfile(): Profile | null {
   return profile;
 }
 
+/** True when the last refresh failed because the server couldn't be reached (not a rejected session). */
+let refreshFailedOffline = false;
+export function lastRefreshFailedOffline(): boolean {
+  return refreshFailedOffline;
+}
+
 export function refreshAccessToken(): Promise<string | null> {
   refreshPromise ??= (async () => {
+    refreshFailedOffline = false;
     try {
-      const res = await fetch(buildUrl("/auth/refresh"), {
-        method: "POST",
-        credentials: CREDENTIALS,
-        headers: { "Content-Type": "application/json", Accept: "application/json" },
-        body: "{}",
-      });
+      let res: Response;
+      try {
+        res = await fetch(buildUrl("/auth/refresh"), {
+          method: "POST",
+          credentials: CREDENTIALS,
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: "{}",
+        });
+      } catch {
+        refreshFailedOffline = true;
+        useConnectivityStore.getState().markOffline();
+        return null;
+      }
+      if (serverUnreachable(res)) {
+        refreshFailedOffline = true;
+        useConnectivityStore.getState().markOffline();
+        return null;
+      }
+      useConnectivityStore.getState().markOnline();
       if (!res.ok) return null;
       const body = (await parseBody(res)) as SuccessEnvelope<TokenResponse & { user?: Profile }>;
       const token = body?.data?.accessToken ?? null;
@@ -173,8 +194,9 @@ async function send(method: string, path: string, options: RequestOptions): Prom
     body = JSON.stringify(options.body);
   }
 
+  let res: Response;
   try {
-    return await fetch(buildUrl(path, options.query), {
+    res = await fetch(buildUrl(path, options.query), {
       method,
       headers,
       body,
@@ -183,8 +205,22 @@ async function send(method: string, path: string, options: RequestOptions): Prom
     });
   } catch (error) {
     if ((error as Error)?.name === "AbortError") throw error;
+    useConnectivityStore.getState().markOffline();
     throw new ApiError(0, "NETWORK_ERROR", "Can't reach the server. Check your connection.");
   }
+  if (serverUnreachable(res)) useConnectivityStore.getState().markOffline();
+  else useConnectivityStore.getState().markOnline();
+  return res;
+}
+
+/**
+ * A response that came from a proxy, not the API: nginx 502/503/504 while the
+ * API is down, or the dev server's HTML error page when it can't reach it.
+ */
+export function serverUnreachable(res: Response): boolean {
+  if (res.status === 502 || res.status === 503 || res.status === 504) return true;
+  const json = (res.headers.get("content-type") ?? "").includes("application/json");
+  return res.status >= 500 && !json;
 }
 
 /** Sends a request and returns the full success envelope (data plus meta). */
@@ -196,13 +232,14 @@ export async function request<T>(
   const sentToken = useAuthStore.getState().accessToken;
   let res = await send(method, path, options);
 
-  if (res.status === 401 && !options.skipAuthRetry && sentToken) {
+  const offlineSession = !sentToken && useAuthStore.getState().status === "authenticated";
+  if (res.status === 401 && !options.skipAuthRetry && (sentToken || offlineSession)) {
     // Another request may already have refreshed while this one was in flight.
     const current = useAuthStore.getState().accessToken;
     const fresh = current && current !== sentToken ? current : await refreshAccessToken();
     if (fresh) {
       res = await send(method, path, options);
-    } else {
+    } else if (!refreshFailedOffline) {
       useAuthStore.getState().clearSession("expired");
     }
   }

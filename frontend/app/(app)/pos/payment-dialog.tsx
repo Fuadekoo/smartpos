@@ -118,7 +118,15 @@ interface PaymentProps {
   onCancel: () => void;
   card?: CardGateway | null;
   onCardBusyChange?: (busy: boolean) => void;
+  /**
+   * Selling offline: card (needs the gateway online) and customer credit (needs
+   * the live credit limit) are not offered; the sale is saved on this device.
+   */
+  offline?: boolean;
 }
+
+/** Methods that need the server at the moment of payment. */
+const ONLINE_ONLY: ReadonlySet<PaymentMethod> = new Set(["CARD", "CUSTOMER_CREDIT"]);
 
 export function PaymentDialog({
   open,
@@ -154,8 +162,13 @@ function PaymentForm({
   onCancel,
   card,
   onCardBusyChange,
+  offline = false,
 }: PaymentProps) {
   const t = useT();
+  const primaryMethods = offline
+    ? PRIMARY_METHODS.filter((m) => !ONLINE_ONLY.has(m))
+    : PRIMARY_METHODS;
+  const otherMethods = offline ? OTHER_METHODS.filter((m) => !ONLINE_ONLY.has(m)) : OTHER_METHODS;
   const tDynamic = useTDynamic();
   const methodLabel = (m: PaymentMethod) => tDynamic(`pos.payment.${m}`, paymentMethodLabel(m));
   const totalCents = toCents(total);
@@ -189,9 +202,11 @@ function PaymentForm({
     else addRow(method);
   }
 
+  const needsConnection = offline && rows.some((r) => ONLINE_ONLY.has(r.method));
+
   function submit() {
     setTouched(true);
-    if (!check.valid || submitting || cardRows > 1) return;
+    if (!check.valid || submitting || cardRows > 1 || needsConnection) return;
     const tenders: Tender[] = rows.map((r) => ({
       method: r.method,
       amount: fromCents(toCents(r.amount)),
@@ -233,8 +248,19 @@ function PaymentForm({
         <p className="text-4xl font-bold tracking-tight tabular-nums">{formatMoney(total)}</p>
       </div>
 
-      <div className="grid grid-cols-4 gap-2" role="group" aria-label={t("pos.payment.method")}>
-        {PRIMARY_METHODS.map((m) => {
+      {offline && (
+        <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200">
+          Offline: this sale is saved on this device and sent to the server when the connection
+          returns. Card and customer credit are unavailable until then.
+        </p>
+      )}
+
+      <div
+        className={cn("grid gap-2", primaryMethods.length === 4 ? "grid-cols-4" : "grid-cols-3")}
+        role="group"
+        aria-label={t("pos.payment.method")}
+      >
+        {primaryMethods.map((m) => {
           const Icon = METHOD_ICONS[m];
           const selected = single && rows[0].method === m;
           return (
@@ -273,7 +299,7 @@ function PaymentForm({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {[...PRIMARY_METHODS, ...OTHER_METHODS].map((m) => (
+                      {[...primaryMethods, ...otherMethods].map((m) => (
                         <SelectItem
                           key={m}
                           value={m}
@@ -391,6 +417,9 @@ function PaymentForm({
       <FormAlert
         message={
           error ??
+          (needsConnection
+            ? "Card and customer credit need a connection. Choose another payment method."
+            : null) ??
           (cardRows > 1 ? "Use one card per sale; pay the rest with another method." : null) ??
           (touched ? check.formError : null)
         }
@@ -411,7 +440,9 @@ function PaymentForm({
             ? t("pos.payment.completing")
             : cardRows > 0
               ? "Pay by card"
-              : t("pos.payment.complete")}
+              : offline
+                ? "Save offline sale"
+                : t("pos.payment.complete")}
           {!submitting && (
             <Kbd className="ml-1 bg-primary-foreground/20 text-primary-foreground">Enter</Kbd>
           )}

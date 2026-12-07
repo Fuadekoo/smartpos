@@ -399,3 +399,97 @@ export type ListReturnsQuery = z.infer<typeof listReturnsQuerySchema>;
 export type ListPaymentsQuery = z.infer<typeof listPaymentsQuerySchema>;
 export type TenderInputBody = z.infer<typeof tenderSchema>;
 export type DiscountBody = z.infer<typeof discountSchema>;
+
+// --- Offline pack ------------------------------------------------------------------
+export const offlinePackQuerySchema = z.object({
+  branchId: uuidSchema.optional(),
+});
+
+const offlineProductSchema = z.object({
+  id: z.uuid(),
+  name: z.string(),
+  sku: z.string(),
+  barcode: z.string().nullable(),
+  sellingPrice: z.string(),
+  wholesalePrice: z.string().nullable(),
+  wholesaleMinQty: z.string().nullable(),
+  imageUrl: z.string().nullable(),
+  isActive: z.boolean(),
+  unit: z.object({
+    id: z.uuid(),
+    name: z.string(),
+    abbreviation: z.string(),
+    allowDecimal: z.boolean(),
+  }),
+  category: z.object({ id: z.uuid(), name: z.string() }),
+  taxCategory: z
+    .object({ id: z.uuid(), name: z.string(), code: z.string(), rate: z.string() })
+    .nullable(),
+  packagings: z.array(
+    z.object({
+      id: z.uuid(),
+      name: z.string(),
+      factor: z.string(),
+      barcode: z.string().nullable(),
+      sellingPrice: z.string().nullable(),
+      effectiveSellingPrice: z.string(),
+      purchasePrice: z.string().nullable(),
+      canSell: z.boolean(),
+      canPurchase: z.boolean(),
+      isDefaultPurchase: z.boolean(),
+    }),
+  ),
+  stock: z.string().openapi({ description: 'On hand in the branch (base units) when packed' }),
+});
+
+export const offlinePackResponseSchema = z
+  .object({
+    generatedAt: z.string(),
+    branch: z.object({ id: z.uuid(), code: z.string(), name: z.string() }),
+    settings: z.object({
+      pricesIncludeTax: z.boolean(),
+      requireOpenShift: z.boolean(),
+      currency: z.object({ code: z.string(), symbol: z.string(), decimals: z.number() }),
+    }),
+    receipt: z.object({
+      business: z.object({
+        name: z.string(),
+        legalName: z.string().nullable(),
+        tinNumber: z.string().nullable(),
+        address: z.string().nullable(),
+        phone: z.string().nullable(),
+      }),
+      header: z.string().nullable(),
+      footer: z.string().nullable(),
+    }),
+    products: z.array(offlineProductSchema),
+    priceRules: z.array(
+      z.object({
+        id: z.uuid(),
+        productId: z.uuid(),
+        priceType: z.string(),
+        price: z.string(),
+        minQuantity: z.string(),
+        branchId: z.uuid().nullable(),
+        startsAt: z.string().nullable(),
+        endsAt: z.string().nullable(),
+      }),
+    ),
+    customers: z.array(
+      z.object({
+        id: z.uuid(),
+        code: z.string(),
+        type: z.string(),
+        name: z.string(),
+        phone: z.string().nullable(),
+        tinNumber: z.string().nullable(),
+        isMember: z.boolean(),
+        creditLimit: z.string(),
+        currentBalance: z.string(),
+        availableCredit: z.string(),
+        loyaltyPoints: z.string(),
+        isActive: z.boolean(),
+      }),
+    ),
+  })
+  .openapi('OfflinePack');

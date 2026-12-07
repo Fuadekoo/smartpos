@@ -19,7 +19,7 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useT } from "@/hooks/use-t";
-import { posApi } from "@/lib/api/pos";
+import { posApi, type Receipt } from "@/lib/api/pos";
 import { formatMoney } from "@/lib/format";
 import { ReceiptView } from "./receipt-view";
 
@@ -33,6 +33,7 @@ export function ReceiptDialog({
   onClose,
   title,
   autoPrint = false,
+  receipt: localReceipt,
 }: {
   saleId: string | null;
   /** Change to hand back, shown prominently right after a cash sale. */
@@ -41,13 +42,18 @@ export function ReceiptDialog({
   title?: string;
   /** Right after a sale: print on the thermal printer if "print automatically" is on. */
   autoPrint?: boolean;
+  /** A receipt built on this device (offline sale): shown as-is, nothing is fetched. */
+  receipt?: Receipt;
 }) {
   const t = useT();
-  const receipt = useQuery({
+  const fetched = useQuery({
     queryKey: ["receipt", saleId],
     queryFn: () => posApi.receipt(saleId!),
-    enabled: Boolean(saleId),
+    enabled: Boolean(saleId) && !localReceipt,
   });
+  const receipt = localReceipt
+    ? { data: localReceipt, isError: false as const, error: null, refetch: fetched.refetch }
+    : fetched;
   const showChange = change && Number(change) > 0;
   const printer = useReceiptPrinter();
   const autoPrintEnabled = usePrinterStore((s) => s.autoPrint);

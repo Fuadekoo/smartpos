@@ -13,6 +13,9 @@ import { ApiError, errorMessage } from "@/lib/api/client";
 import { posApi, type ProductSummary } from "@/lib/api/pos";
 import type { CartPackaging } from "@/stores/pos-store";
 import { formatMoney, formatQuantity } from "@/lib/format";
+import { lookupProduct, searchProducts } from "@/lib/offline/catalog";
+import { useIsOffline } from "@/stores/connectivity-store";
+import { useOfflineStore } from "@/stores/offline-store";
 import { cn } from "@/lib/utils";
 
 export interface ProductSearchHandle {
@@ -76,13 +79,24 @@ export const ProductSearch = forwardRef<
     return () => clearTimeout(timer);
   }, [value]);
 
+  // Offline: search the catalog saved on this device instead of the server.
+  const offline = useIsOffline();
+  const pack = useOfflineStore((s) => s.packs[branchId] ?? null);
   const suggestions = useQuery({
     queryKey: ["pos", "product-search", term],
     queryFn: ({ signal }) => posApi.searchProducts(term, signal),
-    enabled: term.length >= 2,
+    enabled: term.length >= 2 && !offline,
     staleTime: 60_000,
   });
-  const items = choicesFor(term.length >= 2 ? (suggestions.data?.items ?? []) : []);
+  const found =
+    term.length < 2
+      ? []
+      : offline
+        ? pack
+          ? searchProducts(pack, term)
+          : []
+        : (suggestions.data?.items ?? []);
+  const items = choicesFor(found);
 
   function reset() {
     setValue("");
@@ -104,6 +118,20 @@ export const ProductSearch = forwardRef<
     // A highlighted suggestion wins when the list is open and the user moved through it.
     if (open && items[active] && active > 0) {
       choose(items[active], quantity);
+      return;
+    }
+    if (offline) {
+      const hit = pack ? lookupProduct(pack, code) : null;
+      if (hit) choose(hit, quantity);
+      else if (items.length > 0) choose(items[active] ?? items[0], quantity);
+      else {
+        toast.error(t("pos.search.notFound", { code }), {
+          description: pack
+            ? t("pos.search.notFoundHint")
+            : "No offline product data on this till yet. Connect once to download it.",
+        });
+        setValue("");
+      }
       return;
     }
     setLooking(true);
@@ -175,7 +203,11 @@ export const ProductSearch = forwardRef<
           }}
         />
         <InputGroupAddon align="inline-end" className="hidden sm:flex">
-          {suggestions.isFetching ? <Spinner aria-hidden="true" /> : <Search aria-hidden="true" />}
+          {suggestions.isFetching && !offline ? (
+            <Spinner aria-hidden="true" />
+          ) : (
+            <Search aria-hidden="true" />
+          )}
           <Kbd>F2</Kbd>
         </InputGroupAddon>
       </InputGroup>

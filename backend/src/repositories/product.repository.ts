@@ -170,6 +170,19 @@ export const productRepository = {
     });
   },
 
+  /** Price rules that can apply in a branch now or later (offline POS pricing). */
+  findPriceRulesForBranch(branchId: string, now: Date, db: Db = prisma) {
+    return db.productPrice.findMany({
+      where: {
+        isActive: true,
+        product: { ...notDeleted, isActive: true },
+        OR: [{ branchId: null }, { branchId }],
+        AND: [{ OR: [{ endsAt: null }, { endsAt: { gt: now } }] }],
+      },
+      select: priceSelect,
+    });
+  },
+
   findPrice(productId: string, priceId: string, db: Db = prisma): Promise<PriceRecord | null> {
     return db.productPrice.findFirst({ where: { id: priceId, productId }, select: priceSelect });
   },

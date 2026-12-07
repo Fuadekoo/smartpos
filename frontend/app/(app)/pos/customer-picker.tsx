@@ -17,6 +17,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useT } from "@/hooks/use-t";
 import { posApi } from "@/lib/api/pos";
 import { formatMoney } from "@/lib/format";
+import { searchCustomers } from "@/lib/offline/catalog";
+import { useIsOffline } from "@/stores/connectivity-store";
+import { useOfflineStore } from "@/stores/offline-store";
 import type { CartCustomer } from "@/stores/pos-store";
 
 /** Attach a customer to the sale (for credit, loyalty and receipts with TIN). */
@@ -25,7 +28,10 @@ export function CustomerPicker({
   onOpenChange,
   current,
   onSelect,
+  branchId,
 }: {
+  /** Offline, customers are searched in this branch's offline pack. */
+  branchId?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   current: CartCustomer | null;
@@ -39,11 +45,22 @@ export function CustomerPicker({
     return () => clearTimeout(timer);
   }, [search]);
 
-  const results = useQuery({
+  const offline = useIsOffline();
+  const pack = useOfflineStore((s) => (branchId ? (s.packs[branchId] ?? null) : null));
+  const online = useQuery({
     queryKey: ["pos", "customers", term],
     queryFn: () => posApi.searchCustomers(term),
-    enabled: open && term.length >= 2,
+    enabled: open && term.length >= 2 && !offline,
   });
+  const results = offline
+    ? {
+        isError: false as const,
+        isPending: false as const,
+        error: null,
+        refetch: online.refetch,
+        data: { items: pack ? searchCustomers(pack, term) : [] },
+      }
+    : online;
 
   function pick(customer: CartCustomer | null) {
     onSelect(customer);

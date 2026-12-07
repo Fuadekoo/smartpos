@@ -14,6 +14,8 @@ interface AuthState {
   signOutReason: SignOutReason;
 
   setSession: (accessToken: string, user: Profile) => void;
+  /** Signed in from this device's last profile while the server is unreachable (no token yet). */
+  setOfflineSession: (user: Profile) => void;
   setAccessToken: (accessToken: string) => void;
   setUser: (user: Profile) => void;
   clearSession: (reason?: SignOutReason) => void;
@@ -29,6 +31,14 @@ export const useAuthStore = create<AuthState>()((set) => ({
   setSession: (accessToken, user) =>
     set({
       accessToken,
+      user,
+      permissions: new Set(user.permissions),
+      status: "authenticated",
+      signOutReason: null,
+    }),
+  setOfflineSession: (user) =>
+    set({
+      accessToken: null,
       user,
       permissions: new Set(user.permissions),
       status: "authenticated",

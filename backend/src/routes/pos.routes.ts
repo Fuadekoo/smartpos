@@ -21,6 +21,8 @@ import {
   listPaymentsQuerySchema,
   listReturnsQuerySchema,
   listSalesQuerySchema,
+  offlinePackQuerySchema,
+  offlinePackResponseSchema,
   quoteResponseSchema,
   quoteSchema,
   receiptQuerySchema,
@@ -38,6 +40,10 @@ export const posRouter = Router();
 posRouter.use(authenticate(), requirePermission(P.POS_SELL));
 
 posRouter.post('/quote', ...validated({ body: quoteSchema }, posController.quote));
+posRouter.get(
+  '/offline-pack',
+  ...validated({ query: offlinePackQuerySchema }, posController.offlinePack),
+);
 posRouter.post('/checkout', ...validated({ body: checkoutSchema }, posController.checkout));
 posRouter.get('/carts', ...validated({ query: listCartsQuerySchema }, posController.listCarts));
 posRouter.post('/carts', ...validated({ body: createCartSchema }, posController.createCart));
@@ -133,6 +139,19 @@ documentRoute({
   permissions: [P.POS_SELL],
   request: { body: quoteSchema },
   response: quoteResponseSchema,
+});
+documentRoute({
+  method: 'get',
+  path: '/pos/offline-pack',
+  tags: pos,
+  summary: 'Catalog, prices and settings for selling offline',
+  description:
+    'Everything a till needs to keep selling while the server is unreachable: active products with packagings and ' +
+    'branch stock, price rules (list, tiered, wholesale, member), active customers, tax mode and receipt details. ' +
+    'Sales made offline are sent later to POST /pos/checkout with an Idempotency-Key; the server prices them again.',
+  permissions: [P.POS_SELL],
+  request: { query: offlinePackQuerySchema },
+  response: offlinePackResponseSchema,
 });
 documentRoute({
   method: 'post',

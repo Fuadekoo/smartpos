@@ -129,6 +129,15 @@ function mockPosApi() {
       });
 
       if (path === "/cash-shifts/current") return reply(null);
+      if (path === "/card-payments/config") {
+        return reply({
+          enabled: false,
+          provider: null,
+          environment: "sandbox",
+          testMode: true,
+          currency: null,
+        });
+      }
       if (path === "/products/lookup") {
         return url.searchParams.get("code") === milk.barcode
           ? reply({
