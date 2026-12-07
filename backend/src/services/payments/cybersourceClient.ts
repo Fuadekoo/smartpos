@@ -62,7 +62,8 @@ export interface CybersourceConfig {
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type Callback = (error: any, data: any, response: any) => void;
 
-function call(invoke: (cb: Callback) => void): Promise<CybersourceResponse> {
+/** Adapts one callback-style SDK call; exported for tests. */
+export function callSdk(invoke: (cb: Callback) => void): Promise<CybersourceResponse> {
   return new Promise((resolve, reject) => {
     invoke((error, data, response) => {
       if (error) {
@@ -109,14 +110,14 @@ export function createCybersourceApi(config: CybersourceConfig): CybersourceApi 
   const search = new sdk.SearchTransactionsApi(merchantConfig, client());
 
   return {
-    generateCaptureContext: (body) => call((cb) => microform.generateCaptureContext(body, cb)),
-    createPayment: (body) => call((cb) => payments.createPayment(body, cb)),
-    capturePayment: (id, body) => call((cb) => captures.capturePayment(body, id, cb)),
-    voidPayment: (id, body) => call((cb) => voids.voidPayment(body, id, cb)),
-    timeoutVoid: (body) => call((cb) => voids.mitVoid(body, cb)),
-    refundPayment: (id, body) => call((cb) => refunds.refundPayment(body, id, cb)),
-    getTransaction: (id) => call((cb) => details.getTransaction(id, cb)),
-    searchTransactions: (body) => call((cb) => search.createSearch(body, cb)),
+    generateCaptureContext: (body) => callSdk((cb) => microform.generateCaptureContext(body, cb)),
+    createPayment: (body) => callSdk((cb) => payments.createPayment(body, cb)),
+    capturePayment: (id, body) => callSdk((cb) => captures.capturePayment(body, id, cb)),
+    voidPayment: (id, body) => callSdk((cb) => voids.voidPayment(body, id, cb)),
+    timeoutVoid: (body) => callSdk((cb) => voids.mitVoid(body, cb)),
+    refundPayment: (id, body) => callSdk((cb) => refunds.refundPayment(body, id, cb)),
+    getTransaction: (id) => callSdk((cb) => details.getTransaction(id, cb)),
+    searchTransactions: (body) => callSdk((cb) => search.createSearch(body, cb)),
   };
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */

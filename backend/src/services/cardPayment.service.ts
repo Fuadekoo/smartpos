@@ -903,8 +903,9 @@ export const cardPaymentService = {
 
     for (const payment of await cardPaymentRepository.findNeedingReversal(before, 50)) {
       try {
-        if (payment.errorCode === 'REVERSAL_PENDING') {
-          // A void/refund timed out: find out whether it went through first.
+        if (payment.errorCode === 'REVERSAL_PENDING' || payment.errorCode === 'REVERSAL_FAILED') {
+          // Before retrying, check whether the money already went back (a
+          // timed-out void, or a refund made in the gateway portal).
           const status = await provider.getStatus({
             reference: payment.id,
             providerTxnId: payment.providerTxnId,

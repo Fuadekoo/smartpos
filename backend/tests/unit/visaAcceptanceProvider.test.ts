@@ -273,9 +273,9 @@ describe('VisaAcceptanceProvider.getStatus', () => {
       reference: REF,
     });
     expect(status).toMatchObject({ state: 'APPROVED', providerTxnId: 'tx-found' });
-    expect(((searchTransactions.mock.calls[0] as unknown[])[0] as { query: string }).query).toContain(
-      `clientReferenceInformation.code:${REF}`,
-    );
+    expect(
+      ((searchTransactions.mock.calls[0] as unknown[])[0] as { query: string }).query,
+    ).toContain(`clientReferenceInformation.code:${REF}`);
   });
 
   it('reports NOT_FOUND when the gateway has no such payment', async () => {

@@ -177,11 +177,17 @@ export const cardPaymentRepository = {
       where: {
         status: { in: ['APPROVED', 'PARTIALLY_REFUNDED'] },
         updatedAt: { lt: before },
-        OR: [
-          // Orphaned approval, or a cancelled sale still holding card money.
-          { sale: { status: { in: ['HELD', 'CANCELLED'] } } },
-          // An earlier automatic void/refund (e.g. after a return) did not go through.
-          { errorCode: { in: ['REVERSAL_FAILED', 'REVERSAL_PENDING'] } },
+        AND: [
+          {
+            OR: [
+              // Orphaned approval, or a cancelled sale still holding card money.
+              { sale: { status: { in: ['HELD', 'CANCELLED'] } } },
+              // An earlier automatic void/refund (e.g. after a return) did not go through.
+              { errorCode: { in: ['REVERSAL_FAILED', 'REVERSAL_PENDING'] } },
+            ],
+          },
+          // Flagged for a person (money moved outside the system): never automatic.
+          { OR: [{ errorCode: null }, { errorCode: { not: 'CHECK_GATEWAY' } }] },
         ],
       },
       orderBy: { updatedAt: 'asc' },
