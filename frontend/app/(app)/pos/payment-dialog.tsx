@@ -10,7 +10,8 @@ import {
   UserRound,
   Wallet,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
+import { CardCheckout } from "@/components/payments/card-checkout";
 import { FormAlert } from "@/components/forms/form-alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -33,7 +34,12 @@ import {
 } from "@/components/ui/select";
 import { Spinner } from "@/components/ui/spinner";
 import { useT, useTDynamic } from "@/hooks/use-t";
-import { type PaymentMethod, REFERENCE_REQUIRED, type Tender } from "@/lib/api/pos";
+import {
+  type PaymentMethod,
+  REFERENCE_REQUIRED,
+  type SaleContext,
+  type Tender,
+} from "@/lib/api/pos";
 import { formatMoney, paymentMethodLabel } from "@/lib/format";
 import { fromCents, quickCashAmounts, sumCents, toCents } from "@/lib/money";
 import { cn } from "@/lib/utils";
@@ -94,6 +100,14 @@ export function validateTenders(
   return { rowErrors, formError, paid, change, remaining: Math.max(totalCents - paid, 0), valid };
 }
 
+/** Card gateway (Visa Acceptance / mock). Without it, CARD is recorded manually as before. */
+export interface CardGateway {
+  /** The order being paid: the current POS cart. */
+  saleContext: () => SaleContext & { note?: string | null };
+  /** The card was approved and the sale completed. */
+  onPaid: (saleId: string) => void;
+}
+
 interface PaymentProps {
   /** Grand total from the current server quote. */
   total: string;
@@ -102,6 +116,8 @@ interface PaymentProps {
   error: string | null;
   onSubmit: (tenders: Tender[]) => void;
   onCancel: () => void;
+  card?: CardGateway | null;
+  onCardBusyChange?: (busy: boolean) => void;
 }
 
 export function PaymentDialog({
@@ -110,27 +126,45 @@ export function PaymentDialog({
   ...props
 }: Omit<PaymentProps, "onCancel"> & { open: boolean; onOpenChange: (open: boolean) => void }) {
   const t = useT();
+  const [cardBusy, setCardBusy] = useState(false);
   return (
-    <Dialog open={open} onOpenChange={(o) => !props.submitting && onOpenChange(o)}>
+    <Dialog open={open} onOpenChange={(o) => !props.submitting && !cardBusy && onOpenChange(o)}>
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>{t("pos.payment.title")}</DialogTitle>
           <DialogDescription>{t("pos.payment.hint")}</DialogDescription>
         </DialogHeader>
         {/* Unmounted when closed, so every payment starts fresh. */}
-        <PaymentForm {...props} onCancel={() => onOpenChange(false)} />
+        <PaymentForm
+          {...props}
+          onCancel={() => onOpenChange(false)}
+          onCardBusyChange={setCardBusy}
+        />
       </DialogContent>
     </Dialog>
   );
 }
 
-function PaymentForm({ total, customer, submitting, error, onSubmit, onCancel }: PaymentProps) {
+function PaymentForm({
+  total,
+  customer,
+  submitting,
+  error,
+  onSubmit,
+  onCancel,
+  card,
+  onCardBusyChange,
+}: PaymentProps) {
   const t = useT();
   const tDynamic = useTDynamic();
   const methodLabel = (m: PaymentMethod) => tDynamic(`pos.payment.${m}`, paymentMethodLabel(m));
   const totalCents = toCents(total);
   const [rows, setRows] = useState<Row[]>([{ method: "CASH", amount: total, reference: "" }]);
   const [touched, setTouched] = useState(false);
+  /** Set while the card step is shown: what goes on the card, and the rest. */
+  const [cardStep, setCardStep] = useState<{ amount: string; others: Tender[] } | null>(null);
+  const cardRows = card ? rows.filter((r) => r.method === "CARD").length : 0;
+  const cardBusyChange = useCallback((b: boolean) => onCardBusyChange?.(b), [onCardBusyChange]);
 
   const check = useMemo(
     () => validateTenders(rows, totalCents, customer, t),
@@ -157,13 +191,31 @@ function PaymentForm({ total, customer, submitting, error, onSubmit, onCancel }:
 
   function submit() {
     setTouched(true);
-    if (!check.valid || submitting) return;
-    onSubmit(
-      rows.map((r) => ({
-        method: r.method,
-        amount: fromCents(toCents(r.amount)),
-        ...(r.reference.trim() ? { reference: r.reference.trim() } : {}),
-      })),
+    if (!check.valid || submitting || cardRows > 1) return;
+    const tenders: Tender[] = rows.map((r) => ({
+      method: r.method,
+      amount: fromCents(toCents(r.amount)),
+      ...(r.reference.trim() ? { reference: r.reference.trim() } : {}),
+    }));
+    const cardTender = card ? tenders.find((t) => t.method === "CARD") : undefined;
+    if (cardTender) {
+      // Pay by card: charged through the gateway's secure card form.
+      setCardStep({ amount: cardTender.amount, others: tenders.filter((t) => t !== cardTender) });
+      return;
+    }
+    onSubmit(tenders);
+  }
+
+  if (card && cardStep) {
+    return (
+      <CardCheckout
+        amount={cardStep.amount}
+        otherTenders={cardStep.others}
+        saleContext={card.saleContext}
+        onPaid={card.onPaid}
+        onBack={() => setCardStep(null)}
+        onBusyChange={cardBusyChange}
+      />
     );
   }
 
@@ -262,8 +314,13 @@ function PaymentForm({ total, customer, submitting, error, onSubmit, onCancel }:
                   </Button>
                 )}
               </div>
+              {row.method === "CARD" && card && (
+                <p className="text-xs text-muted-foreground">
+                  Charged on the next step with the secure card form.
+                </p>
+              )}
               {(REFERENCE_REQUIRED.has(row.method) ||
-                row.method === "CARD" ||
+                (row.method === "CARD" && !card) ||
                 row.method === "CHEQUE") && (
                 <Input
                   value={row.reference}
@@ -331,7 +388,13 @@ function PaymentForm({ total, customer, submitting, error, onSubmit, onCancel }:
         )}
       </dl>
 
-      <FormAlert message={error ?? (touched ? check.formError : null)} />
+      <FormAlert
+        message={
+          error ??
+          (cardRows > 1 ? "Use one card per sale; pay the rest with another method." : null) ??
+          (touched ? check.formError : null)
+        }
+      />
 
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onCancel} disabled={submitting}>
@@ -344,7 +407,11 @@ function PaymentForm({ total, customer, submitting, error, onSubmit, onCancel }:
           className="min-w-44"
         >
           {submitting ? <Spinner aria-hidden="true" /> : null}
-          {submitting ? t("pos.payment.completing") : t("pos.payment.complete")}
+          {submitting
+            ? t("pos.payment.completing")
+            : cardRows > 0
+              ? "Pay by card"
+              : t("pos.payment.complete")}
           {!submitting && (
             <Kbd className="ml-1 bg-primary-foreground/20 text-primary-foreground">Enter</Kbd>
           )}

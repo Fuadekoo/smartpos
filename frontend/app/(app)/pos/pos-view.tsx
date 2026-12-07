@@ -64,7 +64,9 @@ import { CustomerPicker } from "./customer-picker";
 import { describeDiscount, DiscountEditor } from "./discount-editor";
 import { HeldSalesSheet } from "./held-sales-sheet";
 import { Rich, timeAgo } from "./i18n-helpers";
-import { PaymentDialog } from "./payment-dialog";
+import { useCardConfig } from "@/components/payments/use-card-config";
+import { salesApi } from "@/lib/api/sales";
+import { type CardGateway, PaymentDialog } from "./payment-dialog";
 import { ProductSearch, type ProductSearchHandle } from "./product-search";
 import { toSaleContext, usePosCart } from "./use-pos-cart";
 
@@ -181,6 +183,25 @@ function Register({ branchId }: { branchId: string }) {
       }
     },
   });
+
+  // --- Pay by card (payment gateway) ----------------------------------------------
+  const cardConfig = useCardConfig();
+  const cardGateway: CardGateway | null = cardConfig.data?.enabled
+    ? {
+        saleContext: () => ({ ...toSaleContext(cart, branchId), note: cart.note || null }),
+        onPaid: (saleId) => {
+          pos.clear();
+          setPaying(false);
+          setPayError(null);
+          void salesApi
+            .get(saleId)
+            .then((sale) => setCompleted({ id: sale.id, change: sale.totals.changeDue }))
+            .catch(() => setCompleted({ id: saleId, change: "0.00" }));
+          void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+          void queryClient.invalidateQueries({ queryKey: ["cash-shifts"] });
+        },
+      }
+    : null;
 
   function submitPayment(tenders: Tender[]) {
     const key = cart.checkoutKey ?? newIdempotencyKey();
@@ -534,6 +555,7 @@ function Register({ branchId }: { branchId: string }) {
           submitting={checkout.isPending}
           error={payError}
           onSubmit={submitPayment}
+          card={cardGateway}
         />
       )}
 

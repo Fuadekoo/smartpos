@@ -3,6 +3,7 @@ import {
   BarChart3,
   Boxes,
   Building2,
+  CreditCard,
   ClipboardList,
   FileClock,
   History,
@@ -61,6 +62,12 @@ export const NAV_GROUPS: NavGroup[] = [
       { title: "Point of sale", href: "/pos", icon: ShoppingCart, anyOf: ["pos:sell"] },
       { title: "Sales", href: "/sales", icon: Receipt, anyOf: ["sales:view", "sales:view_all"] },
       { title: "Returns", href: "/returns", icon: RotateCcw, anyOf: ["sales:return"] },
+      {
+        title: "Card payments",
+        href: "/card-payments",
+        icon: CreditCard,
+        anyOf: ["sales:view_all", "sales:cancel"],
+      },
       {
         title: "Cash shifts",
         href: "/cash-shifts",

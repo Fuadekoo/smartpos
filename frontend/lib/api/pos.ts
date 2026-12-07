@@ -354,6 +354,8 @@ export const posApi = {
     idempotencyKey: string,
   ) => api.post<Sale>("/pos/checkout", ctx, { idempotencyKey }),
 
+  /** Saves the cart server-side (an open order), e.g. before a card payment. */
+  createCart: (ctx: SaleContext & { note?: string | null }) => api.post<Sale>("/pos/carts", ctx),
   heldCarts: (branchId: string) =>
     api.list<SaleSummary>("/pos/carts", { branchId, held: true, limit: 50 }),
   holdCart: async (ctx: SaleContext & { note?: string | null }, label?: string) => {
