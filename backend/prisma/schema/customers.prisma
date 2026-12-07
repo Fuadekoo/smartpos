@@ -1,0 +1,115 @@
+// -----------------------------------------------------------------------------
+// Customers: accounts, credit ledger, payments & loyalty
+// -----------------------------------------------------------------------------
+
+enum CustomerType {
+  INDIVIDUAL
+  BUSINESS
+}
+
+enum LoyaltyTransactionType {
+  EARN
+  REDEEM
+  REVERSE
+  ADJUST
+}
+
+model Customer {
+  id                 String       @id @default(uuid()) @db.Uuid
+  code               String       @unique @db.VarChar(30)
+  type               CustomerType @default(INDIVIDUAL)
+  name               String       @db.VarChar(200)
+  phone              String?      @unique @db.VarChar(30)
+  email              String?      @db.VarChar(255)
+  address            String?      @db.VarChar(255)
+  city               String?      @db.VarChar(100)
+  tinNumber          String?      @db.VarChar(50)
+  creditLimit        Decimal      @default(0) @db.Decimal(14, 2)
+  currentBalance     Decimal      @default(0) @db.Decimal(14, 2) // amount the customer owes (receivable)
+  loyaltyPoints      Decimal      @default(0) @db.Decimal(14, 2)
+  loyaltyCardNo      String?      @unique @db.VarChar(50)
+  notes              String?
+  isActive           Boolean      @default(true)
+  registeredBranchId String?      @db.Uuid
+  deletedAt          DateTime?
+  createdAt          DateTime     @default(now())
+  updatedAt          DateTime     @updatedAt
+
+  registeredBranch Branch? @relation(fields: [registeredBranchId], references: [id], onDelete: SetNull)
+
+  sales               Sale[]
+  saleReturns         SaleReturn[]
+  payments            CustomerPayment[]
+  ledgerEntries       CustomerLedgerEntry[]
+  loyaltyTransactions LoyaltyTransaction[]
+
+  @@index([name])
+  @@index([isActive, deletedAt])
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "customers_name_trgm_idx")
+  @@map("customers")
+}
+
+/// Customer account statement lines. debit increases what the customer owes.
+model CustomerLedgerEntry {
+  id            String          @id @default(uuid()) @db.Uuid
+  customerId    String          @db.Uuid
+  entryType     LedgerEntryType
+  debit         Decimal         @default(0) @db.Decimal(14, 2)
+  credit        Decimal         @default(0) @db.Decimal(14, 2)
+  balanceAfter  Decimal         @db.Decimal(14, 2)
+  referenceType String?         @db.VarChar(50)
+  referenceId   String?         @db.Uuid
+  referenceNo   String?         @db.VarChar(50)
+  description   String?         @db.VarChar(255)
+  createdAt     DateTime        @default(now())
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+
+  @@index([customerId, createdAt])
+  @@map("customer_ledger_entries")
+}
+
+model CustomerPayment {
+  id            String              @id @default(uuid()) @db.Uuid
+  paymentNumber String              @unique @db.VarChar(50)
+  customerId    String              @db.Uuid
+  branchId      String              @db.Uuid
+  saleId        String?             @db.Uuid
+  amount        Decimal             @db.Decimal(14, 2)
+  method        PaymentMethod
+  reference     String?             @db.VarChar(100)
+  provider      String?             @db.VarChar(50)
+  status        PaymentRecordStatus @default(COMPLETED)
+  note          String?             @db.VarChar(500)
+  receivedById  String              @db.Uuid
+  cashShiftId   String?             @db.Uuid
+  paidAt        DateTime            @default(now())
+  createdAt     DateTime            @default(now())
+
+  customer   Customer   @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  branch     Branch     @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  sale       Sale?      @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  receivedBy User       @relation(fields: [receivedById], references: [id], onDelete: Restrict)
+  cashShift  CashShift? @relation(fields: [cashShiftId], references: [id], onDelete: Restrict)
+
+  @@index([customerId, paidAt])
+  @@index([branchId, paidAt])
+  @@map("customer_payments")
+}
+
+model LoyaltyTransaction {
+  id           String                 @id @default(uuid()) @db.Uuid
+  customerId   String                 @db.Uuid
+  saleId       String?                @db.Uuid
+  type         LoyaltyTransactionType
+  points       Decimal                @db.Decimal(14, 2) // signed
+  balanceAfter Decimal                @db.Decimal(14, 2)
+  note         String?                @db.VarChar(255)
+  createdAt    DateTime               @default(now())
+
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  sale     Sale?    @relation(fields: [saleId], references: [id], onDelete: Restrict)
+
+  @@index([customerId, createdAt])
+  @@map("loyalty_transactions")
+}

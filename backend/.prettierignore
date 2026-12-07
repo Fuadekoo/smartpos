@@ -1,0 +1,5 @@
+src/generated
+dist
+coverage
+node_modules
+prisma/migrations

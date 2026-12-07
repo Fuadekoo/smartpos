@@ -1,0 +1,37 @@
+// -----------------------------------------------------------------------------
+// Enums shared by several domains (sales, purchasing, customers, expenses)
+// -----------------------------------------------------------------------------
+
+enum PaymentStatus {
+  PENDING
+  PARTIALLY_PAID
+  PAID
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum PaymentMethod {
+  CASH
+  BANK_TRANSFER
+  MOBILE_MONEY
+  CARD
+  CHEQUE
+  CUSTOMER_CREDIT
+  OTHER
+}
+
+enum PaymentRecordStatus {
+  COMPLETED
+  VOIDED
+}
+
+enum LedgerEntryType {
+  OPENING_BALANCE
+  SALE
+  SALE_RETURN
+  PURCHASE
+  PURCHASE_RETURN
+  PAYMENT
+  REFUND
+  ADJUSTMENT
+}

@@ -1,0 +1,260 @@
+// -----------------------------------------------------------------------------
+// Suppliers & purchasing: orders, goods receipts, returns & supplier payments
+// -----------------------------------------------------------------------------
+
+enum PurchaseStatus {
+  DRAFT
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+  CLOSED
+}
+
+model Supplier {
+  id                String    @id @default(uuid()) @db.Uuid
+  code              String    @unique @db.VarChar(30)
+  name              String    @db.VarChar(200)
+  contactPerson     String?   @db.VarChar(150)
+  phone             String?   @db.VarChar(30)
+  alternatePhone    String?   @db.VarChar(30)
+  email             String?   @db.VarChar(255)
+  address           String?   @db.VarChar(255)
+  city              String?   @db.VarChar(100)
+  region            String?   @db.VarChar(100)
+  country           String?   @db.VarChar(100)
+  tinNumber         String?   @db.VarChar(50)
+  vatRegistrationNo String?   @db.VarChar(50)
+  paymentTermsDays  Int       @default(0)
+  currentBalance    Decimal   @default(0) @db.Decimal(14, 2) // amount we owe (payable)
+  notes             String?
+  isActive          Boolean   @default(true)
+  deletedAt         DateTime?
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  purchases       Purchase[]
+  purchaseReturns PurchaseReturn[]
+  payments        SupplierPayment[]
+  ledgerEntries   SupplierLedgerEntry[]
+
+  @@index([name])
+  @@index([isActive, deletedAt])
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "suppliers_name_trgm_idx")
+  @@map("suppliers")
+}
+
+/// Supplier account statement lines. credit increases what we owe the supplier.
+model SupplierLedgerEntry {
+  id            String          @id @default(uuid()) @db.Uuid
+  supplierId    String          @db.Uuid
+  entryType     LedgerEntryType
+  debit         Decimal         @default(0) @db.Decimal(14, 2)
+  credit        Decimal         @default(0) @db.Decimal(14, 2)
+  balanceAfter  Decimal         @db.Decimal(14, 2)
+  referenceType String?         @db.VarChar(50)
+  referenceId   String?         @db.Uuid
+  referenceNo   String?         @db.VarChar(50)
+  description   String?         @db.VarChar(255)
+  createdAt     DateTime        @default(now())
+
+  supplier Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+
+  @@index([supplierId, createdAt])
+  @@map("supplier_ledger_entries")
+}
+
+model Purchase {
+  id                    String         @id @default(uuid()) @db.Uuid
+  purchaseNumber        String         @unique @db.VarChar(50)
+  supplierId            String         @db.Uuid
+  branchId              String         @db.Uuid
+  status                PurchaseStatus @default(DRAFT)
+  paymentStatus         PaymentStatus  @default(PENDING)
+  supplierInvoiceNumber String?        @db.VarChar(100)
+  supplierInvoiceDate   DateTime?      @db.Date
+  orderDate             DateTime       @default(now())
+  expectedDate          DateTime?      @db.Date
+  dueDate               DateTime?      @db.Date
+  subtotal              Decimal        @default(0) @db.Decimal(14, 2)
+  discountAmount        Decimal        @default(0) @db.Decimal(14, 2)
+  taxTotal              Decimal        @default(0) @db.Decimal(14, 2)
+  shippingCost          Decimal        @default(0) @db.Decimal(14, 2)
+  otherCharges          Decimal        @default(0) @db.Decimal(14, 2)
+  grandTotal            Decimal        @default(0) @db.Decimal(14, 2)
+  receivedTotal         Decimal        @default(0) @db.Decimal(14, 2) // value of goods received so far
+  returnedTotal         Decimal        @default(0) @db.Decimal(14, 2)
+  amountPaid            Decimal        @default(0) @db.Decimal(14, 2)
+  amountDue             Decimal        @default(0) @db.Decimal(14, 2)
+  note                  String?        @db.VarChar(1000)
+  createdById           String         @db.Uuid
+  approvedById          String?        @db.Uuid
+  approvedAt            DateTime?
+  receivedAt            DateTime?
+  cancelledAt           DateTime?
+  cancelReason          String?        @db.VarChar(500)
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  supplier   Supplier @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  branch     Branch   @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  createdBy  User     @relation("PurchaseCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  approvedBy User?    @relation("PurchaseApprovedBy", fields: [approvedById], references: [id], onDelete: Restrict)
+
+  items         PurchaseItem[]
+  goodsReceipts GoodsReceipt[]
+  returns       PurchaseReturn[]
+  payments      SupplierPayment[]
+
+  @@index([supplierId, orderDate])
+  @@index([branchId, status])
+  @@index([paymentStatus])
+  @@index([orderDate])
+  @@map("purchases")
+}
+
+model PurchaseItem {
+  id               String   @id @default(uuid()) @db.Uuid
+  purchaseId       String   @db.Uuid
+  productId        String   @db.Uuid
+  quantityOrdered  Decimal  @db.Decimal(14, 3)
+  quantityReceived Decimal  @default(0) @db.Decimal(14, 3)
+  quantityReturned Decimal  @default(0) @db.Decimal(14, 3)
+  unitCost         Decimal  @db.Decimal(14, 4)
+  discountAmount   Decimal  @default(0) @db.Decimal(14, 2)
+  taxRate          Decimal  @default(0) @db.Decimal(7, 4)
+  taxAmount        Decimal  @default(0) @db.Decimal(14, 2)
+  lineTotal        Decimal  @db.Decimal(14, 2)
+  /// Packaging the line was ordered in (quantities above stay in base units).
+  packagingId      String?  @db.Uuid
+  packagingName    String?  @db.VarChar(50)
+  packagingFactor  Decimal  @default(1) @db.Decimal(14, 3)
+  createdAt        DateTime @default(now())
+
+  packaging    ProductPackaging?    @relation(fields: [packagingId], references: [id], onDelete: SetNull)
+  purchase     Purchase             @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  product      Product              @relation(fields: [productId], references: [id], onDelete: Restrict)
+  receiptItems GoodsReceiptItem[]
+  returnItems  PurchaseReturnItem[]
+
+  @@unique([purchaseId, productId])
+  @@index([productId])
+  @@map("purchase_items")
+}
+
+/// One delivery against a purchase order (supports partial receiving).
+model GoodsReceipt {
+  id             String   @id @default(uuid()) @db.Uuid
+  receiptNumber  String   @unique @db.VarChar(50)
+  purchaseId     String   @db.Uuid
+  branchId       String   @db.Uuid
+  receivedById   String   @db.Uuid
+  deliveryNote   String?  @db.VarChar(100)
+  note           String?  @db.VarChar(500)
+  totalCost      Decimal  @default(0) @db.Decimal(14, 2)
+  idempotencyKey String?  @unique @db.VarChar(100)
+  receivedAt     DateTime @default(now())
+  createdAt      DateTime @default(now())
+
+  purchase   Purchase           @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  branch     Branch             @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  receivedBy User               @relation(fields: [receivedById], references: [id], onDelete: Restrict)
+  items      GoodsReceiptItem[]
+
+  @@index([purchaseId])
+  @@index([branchId, receivedAt])
+  @@map("goods_receipts")
+}
+
+model GoodsReceiptItem {
+  id              String    @id @default(uuid()) @db.Uuid
+  goodsReceiptId  String    @db.Uuid
+  purchaseItemId  String    @db.Uuid
+  productId       String    @db.Uuid
+  stockBatchId    String?   @db.Uuid
+  quantity        Decimal   @db.Decimal(14, 3)
+  unitCost        Decimal   @db.Decimal(14, 4)
+  batchNumber     String?   @db.VarChar(64)
+  manufactureDate DateTime? @db.Date
+  expiryDate      DateTime? @db.Date
+
+  goodsReceipt GoodsReceipt @relation(fields: [goodsReceiptId], references: [id], onDelete: Cascade)
+  purchaseItem PurchaseItem @relation(fields: [purchaseItemId], references: [id], onDelete: Restrict)
+  product      Product      @relation(fields: [productId], references: [id], onDelete: Restrict)
+  stockBatch   StockBatch?  @relation(fields: [stockBatchId], references: [id], onDelete: Restrict)
+
+  @@index([goodsReceiptId])
+  @@index([purchaseItemId])
+  @@map("goods_receipt_items")
+}
+
+model PurchaseReturn {
+  id           String   @id @default(uuid()) @db.Uuid
+  returnNumber String   @unique @db.VarChar(50)
+  purchaseId   String   @db.Uuid
+  supplierId   String   @db.Uuid
+  branchId     String   @db.Uuid
+  reason       String   @db.VarChar(500)
+  subtotal     Decimal  @db.Decimal(14, 2)
+  taxTotal     Decimal  @default(0) @db.Decimal(14, 2)
+  totalAmount  Decimal  @db.Decimal(14, 2)
+  createdById  String   @db.Uuid
+  createdAt    DateTime @default(now())
+
+  purchase  Purchase             @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  supplier  Supplier             @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  branch    Branch               @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  createdBy User                 @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  items     PurchaseReturnItem[]
+
+  @@index([purchaseId])
+  @@index([supplierId, createdAt])
+  @@map("purchase_returns")
+}
+
+model PurchaseReturnItem {
+  id               String  @id @default(uuid()) @db.Uuid
+  purchaseReturnId String  @db.Uuid
+  purchaseItemId   String  @db.Uuid
+  productId        String  @db.Uuid
+  batchId          String? @db.Uuid
+  quantity         Decimal @db.Decimal(14, 3)
+  unitCost         Decimal @db.Decimal(14, 4)
+  taxAmount        Decimal @default(0) @db.Decimal(14, 2)
+  lineTotal        Decimal @db.Decimal(14, 2)
+
+  purchaseReturn PurchaseReturn @relation(fields: [purchaseReturnId], references: [id], onDelete: Cascade)
+  purchaseItem   PurchaseItem   @relation(fields: [purchaseItemId], references: [id], onDelete: Restrict)
+  product        Product        @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch          StockBatch?    @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@index([purchaseReturnId])
+  @@map("purchase_return_items")
+}
+
+model SupplierPayment {
+  id            String              @id @default(uuid()) @db.Uuid
+  paymentNumber String              @unique @db.VarChar(50)
+  supplierId    String              @db.Uuid
+  purchaseId    String?             @db.Uuid
+  branchId      String              @db.Uuid
+  amount        Decimal             @db.Decimal(14, 2)
+  method        PaymentMethod
+  reference     String?             @db.VarChar(100)
+  status        PaymentRecordStatus @default(COMPLETED)
+  note          String?             @db.VarChar(500)
+  createdById   String              @db.Uuid
+  cashShiftId   String?             @db.Uuid
+  paidAt        DateTime            @default(now())
+  createdAt     DateTime            @default(now())
+
+  supplier  Supplier   @relation(fields: [supplierId], references: [id], onDelete: Restrict)
+  purchase  Purchase?  @relation(fields: [purchaseId], references: [id], onDelete: Restrict)
+  branch    Branch     @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  createdBy User       @relation(fields: [createdById], references: [id], onDelete: Restrict)
+  cashShift CashShift? @relation(fields: [cashShiftId], references: [id], onDelete: Restrict)
+
+  @@index([supplierId, paidAt])
+  @@index([purchaseId])
+  @@map("supplier_payments")
+}

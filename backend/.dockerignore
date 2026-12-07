@@ -1,0 +1,17 @@
+node_modules
+dist
+coverage
+src/generated
+.env
+.env.*
+!.env.example
+*.log
+tests
+.git
+.vscode
+.idea
+Dockerfile
+docker-compose*.yml
+README.md
+docs
+data

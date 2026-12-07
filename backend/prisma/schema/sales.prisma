@@ -1,0 +1,240 @@
+// -----------------------------------------------------------------------------
+// Sales / POS: sales, line items, payments & returns
+// -----------------------------------------------------------------------------
+
+enum SaleStatus {
+  HELD
+  COMPLETED
+  PARTIALLY_RETURNED
+  RETURNED
+  CANCELLED
+}
+
+enum DiscountType {
+  PERCENTAGE
+  FIXED
+}
+
+enum PaymentDirection {
+  PAYMENT
+  REFUND
+}
+
+enum ReturnCondition {
+  RESELLABLE
+  DAMAGED
+  EXPIRED
+}
+
+/// A sale. HELD sales are parked carts (no invoice number, no stock effect).
+/// On completion the backend recalculates every amount, allocates invoice and
+/// receipt numbers, deducts stock and records payments atomically.
+model Sale {
+  id            String        @id @default(uuid()) @db.Uuid
+  invoiceNumber String?       @unique @db.VarChar(50)
+  receiptNumber String?       @unique @db.VarChar(50)
+  branchId      String        @db.Uuid
+  cashierId     String        @db.Uuid
+  customerId    String?       @db.Uuid
+  cashShiftId   String?       @db.Uuid
+  status        SaleStatus    @default(HELD)
+  paymentStatus PaymentStatus @default(PENDING)
+
+  subtotal            Decimal       @default(0) @db.Decimal(14, 2) // Σ qty × unit price
+  itemDiscountTotal   Decimal       @default(0) @db.Decimal(14, 2)
+  orderDiscountType   DiscountType?
+  orderDiscountValue  Decimal?      @db.Decimal(14, 2)
+  orderDiscountAmount Decimal       @default(0) @db.Decimal(14, 2)
+  discountTotal       Decimal       @default(0) @db.Decimal(14, 2)
+  taxableAmount       Decimal       @default(0) @db.Decimal(14, 2)
+  taxTotal            Decimal       @default(0) @db.Decimal(14, 2)
+  roundingAdjustment  Decimal       @default(0) @db.Decimal(14, 2)
+  grandTotal          Decimal       @default(0) @db.Decimal(14, 2)
+  amountPaid          Decimal       @default(0) @db.Decimal(14, 2)
+  changeDue           Decimal       @default(0) @db.Decimal(14, 2)
+  amountDue           Decimal       @default(0) @db.Decimal(14, 2) // outstanding (credit sales)
+  refundedAmount      Decimal       @default(0) @db.Decimal(14, 2)
+  costTotal           Decimal       @default(0) @db.Decimal(14, 2) // COGS snapshot
+  isCreditSale        Boolean       @default(false)
+
+  holdLabel            String?   @db.VarChar(100)
+  note                 String?   @db.VarChar(500)
+  idempotencyKey       String?   @unique @db.VarChar(100)
+  heldAt               DateTime?
+  completedAt          DateTime?
+  cancelledAt          DateTime?
+  cancelledById        String?   @db.Uuid
+  cancelAuthorizedById String?   @db.Uuid
+  cancelReason         String?   @db.VarChar(500)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  branch             Branch     @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  cashier            User       @relation("SaleCashier", fields: [cashierId], references: [id], onDelete: Restrict)
+  customer           Customer?  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  cashShift          CashShift? @relation(fields: [cashShiftId], references: [id], onDelete: Restrict)
+  cancelledBy        User?      @relation("SaleCancelledBy", fields: [cancelledById], references: [id], onDelete: Restrict)
+  cancelAuthorizedBy User?      @relation("SaleCancelAuthorizedBy", fields: [cancelAuthorizedById], references: [id], onDelete: Restrict)
+
+  items               SaleItem[]
+  payments            Payment[]
+  returns             SaleReturn[]
+  customerPayments    CustomerPayment[]
+  loyaltyTransactions LoyaltyTransaction[]
+  cashTransactions    CashTransaction[]
+  invoices            Invoice[]
+
+  @@index([branchId, status, completedAt])
+  @@index([cashierId, completedAt])
+  @@index([customerId, completedAt])
+  @@index([cashShiftId])
+  @@index([paymentStatus])
+  @@index([completedAt])
+  @@map("sales")
+}
+
+/// Line item with full snapshots (name, price, tax rate, cost) so history is
+/// never affected by later catalog changes.
+model SaleItem {
+  id               String        @id @default(uuid()) @db.Uuid
+  saleId           String        @db.Uuid
+  productId        String        @db.Uuid
+  productName      String        @db.VarChar(200)
+  sku              String        @db.VarChar(64)
+  barcode          String?       @db.VarChar(64)
+  quantity         Decimal       @db.Decimal(14, 3)
+  unitPrice        Decimal       @db.Decimal(14, 2)
+  priceType        PriceType     @default(RETAIL)
+  discountType     DiscountType?
+  discountValue    Decimal?      @db.Decimal(14, 2)
+  discountAmount   Decimal       @default(0) @db.Decimal(14, 2) // item + allocated order discount
+  taxRate          Decimal       @default(0) @db.Decimal(7, 4)
+  taxAmount        Decimal       @default(0) @db.Decimal(14, 2)
+  lineSubtotal     Decimal       @db.Decimal(14, 2) // qty × unit price
+  lineTotal        Decimal       @db.Decimal(14, 2) // after discount, incl. tax
+  unitCost         Decimal       @default(0) @db.Decimal(14, 4)
+  costTotal        Decimal       @default(0) @db.Decimal(14, 2)
+  returnedQuantity Decimal       @default(0) @db.Decimal(14, 3)
+  /// Sold as a package (e.g. 1 crate): quantity stays in base units.
+  packagingId      String?       @db.Uuid
+  packagingName    String?       @db.VarChar(50)
+  packagingFactor  Decimal       @default(1) @db.Decimal(14, 3)
+  createdAt        DateTime      @default(now())
+
+  packaging   ProductPackaging? @relation(fields: [packagingId], references: [id], onDelete: SetNull)
+  sale        Sale              @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product     Product           @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batches     SaleItemBatch[]
+  returnItems SaleReturnItem[]
+
+  @@index([saleId])
+  @@index([productId, createdAt])
+  @@map("sale_items")
+}
+
+/// Which batches a sale line consumed (FEFO allocation) — enables accurate
+/// costing, recalls and restocking to the right batch on returns.
+model SaleItemBatch {
+  id         String  @id @default(uuid()) @db.Uuid
+  saleItemId String  @db.Uuid
+  batchId    String  @db.Uuid
+  quantity   Decimal @db.Decimal(14, 3)
+  unitCost   Decimal @db.Decimal(14, 4)
+
+  saleItem SaleItem   @relation(fields: [saleItemId], references: [id], onDelete: Cascade)
+  batch    StockBatch @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@unique([saleItemId, batchId])
+  @@index([batchId])
+  @@map("sale_item_batches")
+}
+
+/// Payments and refunds against a sale (split payments = several rows).
+model Payment {
+  id             String              @id @default(uuid()) @db.Uuid
+  saleId         String              @db.Uuid
+  saleReturnId   String?             @db.Uuid
+  direction      PaymentDirection    @default(PAYMENT)
+  method         PaymentMethod
+  amount         Decimal             @db.Decimal(14, 2) // applied amount
+  tenderedAmount Decimal?            @db.Decimal(14, 2) // cash handed over
+  changeAmount   Decimal             @default(0) @db.Decimal(14, 2)
+  reference      String?             @db.VarChar(100) // bank / mobile money transaction id
+  provider       String?             @db.VarChar(50) // e.g. mobile money operator
+  status         PaymentRecordStatus @default(COMPLETED)
+  receivedById   String              @db.Uuid
+  cashShiftId    String?             @db.Uuid
+  paidAt         DateTime            @default(now())
+  createdAt      DateTime            @default(now())
+
+  sale       Sale        @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  saleReturn SaleReturn? @relation(fields: [saleReturnId], references: [id], onDelete: Restrict)
+  receivedBy User        @relation(fields: [receivedById], references: [id], onDelete: Restrict)
+  cashShift  CashShift?  @relation(fields: [cashShiftId], references: [id], onDelete: Restrict)
+
+  @@index([saleId])
+  @@index([method, paidAt])
+  @@index([cashShiftId])
+  @@index([paidAt])
+  @@map("payments")
+}
+
+model SaleReturn {
+  id             String        @id @default(uuid()) @db.Uuid
+  returnNumber   String        @unique @db.VarChar(50)
+  saleId         String        @db.Uuid
+  branchId       String        @db.Uuid
+  customerId     String?       @db.Uuid
+  processedById  String        @db.Uuid
+  authorizedById String?       @db.Uuid
+  cashShiftId    String?       @db.Uuid
+  reason         String        @db.VarChar(500)
+  subtotal       Decimal       @db.Decimal(14, 2)
+  discountTotal  Decimal       @default(0) @db.Decimal(14, 2)
+  taxTotal       Decimal       @default(0) @db.Decimal(14, 2)
+  totalRefund    Decimal       @db.Decimal(14, 2)
+  costTotal      Decimal       @default(0) @db.Decimal(14, 2)
+  refundMethod   PaymentMethod
+  idempotencyKey String?       @unique @db.VarChar(100)
+  createdAt      DateTime      @default(now())
+
+  sale         Sale       @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  branch       Branch     @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  customer     Customer?  @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  processedBy  User       @relation("ReturnProcessedBy", fields: [processedById], references: [id], onDelete: Restrict)
+  authorizedBy User?      @relation("ReturnAuthorizedBy", fields: [authorizedById], references: [id], onDelete: Restrict)
+  cashShift    CashShift? @relation(fields: [cashShiftId], references: [id], onDelete: Restrict)
+
+  items    SaleReturnItem[]
+  payments Payment[]
+  invoices Invoice[]
+
+  @@index([saleId])
+  @@index([branchId, createdAt])
+  @@map("sale_returns")
+}
+
+model SaleReturnItem {
+  id             String          @id @default(uuid()) @db.Uuid
+  saleReturnId   String          @db.Uuid
+  saleItemId     String          @db.Uuid
+  productId      String          @db.Uuid
+  batchId        String?         @db.Uuid
+  quantity       Decimal         @db.Decimal(14, 3)
+  unitPrice      Decimal         @db.Decimal(14, 2)
+  discountAmount Decimal         @default(0) @db.Decimal(14, 2)
+  taxAmount      Decimal         @default(0) @db.Decimal(14, 2)
+  lineTotal      Decimal         @db.Decimal(14, 2)
+  unitCost       Decimal         @default(0) @db.Decimal(14, 4)
+  condition      ReturnCondition @default(RESELLABLE)
+  restocked      Boolean         @default(true)
+
+  saleReturn SaleReturn  @relation(fields: [saleReturnId], references: [id], onDelete: Cascade)
+  saleItem   SaleItem    @relation(fields: [saleItemId], references: [id], onDelete: Restrict)
+  product    Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch      StockBatch? @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@index([saleReturnId])
+  @@index([saleItemId])
+  @@map("sale_return_items")
+}

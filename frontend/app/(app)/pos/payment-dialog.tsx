@@ -1,0 +1,355 @@
+"use client";
+
+import {
+  Banknote,
+  CreditCard,
+  Landmark,
+  Plus,
+  Smartphone,
+  Trash2,
+  UserRound,
+  Wallet,
+} from "lucide-react";
+import { useMemo, useState } from "react";
+import { FormAlert } from "@/components/forms/form-alert";
+import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { Field, FieldError, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/ui/kbd";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { Spinner } from "@/components/ui/spinner";
+import { useT, useTDynamic } from "@/hooks/use-t";
+import { type PaymentMethod, REFERENCE_REQUIRED, type Tender } from "@/lib/api/pos";
+import { formatMoney, paymentMethodLabel } from "@/lib/format";
+import { fromCents, quickCashAmounts, sumCents, toCents } from "@/lib/money";
+import { cn } from "@/lib/utils";
+import type { CartCustomer } from "@/stores/pos-store";
+import { type Translate, translateEn } from "./i18n-helpers";
+
+const METHOD_ICONS: Record<PaymentMethod, typeof Banknote> = {
+  CASH: Banknote,
+  MOBILE_MONEY: Smartphone,
+  CARD: CreditCard,
+  BANK_TRANSFER: Landmark,
+  CHEQUE: Wallet,
+  CUSTOMER_CREDIT: UserRound,
+  OTHER: Wallet,
+};
+
+const PRIMARY_METHODS: PaymentMethod[] = ["CASH", "MOBILE_MONEY", "CARD", "BANK_TRANSFER"];
+const OTHER_METHODS: PaymentMethod[] = ["CHEQUE", "CUSTOMER_CREDIT", "OTHER"];
+
+interface Row {
+  method: PaymentMethod;
+  amount: string;
+  reference: string;
+}
+
+const AMOUNT = /^\d*(\.\d{0,2})?$/;
+
+/** Validates tenders against the total. Returns per-row errors and a form-level message. */
+export function validateTenders(
+  rows: Row[],
+  totalCents: number,
+  customer: CartCustomer | null,
+  t: Translate = translateEn,
+) {
+  const rowErrors: Record<number, string> = {};
+  rows.forEach((r, i) => {
+    if (toCents(r.amount) <= 0) rowErrors[i] = t("pos.payment.enterAmount");
+    else if (REFERENCE_REQUIRED.has(r.method) && !r.reference.trim())
+      rowErrors[i] = t("pos.payment.enterReference");
+    else if (r.method === "CUSTOMER_CREDIT" && !customer)
+      rowErrors[i] = t("pos.payment.chooseCustomer");
+  });
+  const paid = sumCents(rows.map((r) => r.amount));
+  const cash = sumCents(rows.filter((r) => r.method === "CASH").map((r) => r.amount));
+  const change = Math.max(paid - totalCents, 0);
+  let formError: string | null = null;
+  if (paid < totalCents)
+    formError = null; // shown as "remaining"
+  else if (change > cash) formError = t("pos.payment.overpaid");
+  const credit = sumCents(rows.filter((r) => r.method === "CUSTOMER_CREDIT").map((r) => r.amount));
+  if (customer && credit > toCents(customer.availableCredit)) {
+    formError = t("pos.payment.creditLimit", {
+      name: customer.name,
+      amount: formatMoney(customer.availableCredit),
+    });
+  }
+  const valid = Object.keys(rowErrors).length === 0 && paid >= totalCents && !formError;
+  return { rowErrors, formError, paid, change, remaining: Math.max(totalCents - paid, 0), valid };
+}
+
+interface PaymentProps {
+  /** Grand total from the current server quote. */
+  total: string;
+  customer: CartCustomer | null;
+  submitting: boolean;
+  error: string | null;
+  onSubmit: (tenders: Tender[]) => void;
+  onCancel: () => void;
+}
+
+export function PaymentDialog({
+  open,
+  onOpenChange,
+  ...props
+}: Omit<PaymentProps, "onCancel"> & { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const t = useT();
+  return (
+    <Dialog open={open} onOpenChange={(o) => !props.submitting && onOpenChange(o)}>
+      <DialogContent className="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>{t("pos.payment.title")}</DialogTitle>
+          <DialogDescription>{t("pos.payment.hint")}</DialogDescription>
+        </DialogHeader>
+        {/* Unmounted when closed, so every payment starts fresh. */}
+        <PaymentForm {...props} onCancel={() => onOpenChange(false)} />
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function PaymentForm({ total, customer, submitting, error, onSubmit, onCancel }: PaymentProps) {
+  const t = useT();
+  const tDynamic = useTDynamic();
+  const methodLabel = (m: PaymentMethod) => tDynamic(`pos.payment.${m}`, paymentMethodLabel(m));
+  const totalCents = toCents(total);
+  const [rows, setRows] = useState<Row[]>([{ method: "CASH", amount: total, reference: "" }]);
+  const [touched, setTouched] = useState(false);
+
+  const check = useMemo(
+    () => validateTenders(rows, totalCents, customer, t),
+    [rows, totalCents, customer, t],
+  );
+  const quick = quickCashAmounts(totalCents);
+  const single = rows.length === 1;
+
+  const setRow = (i: number, patch: Partial<Row>) =>
+    setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
+
+  function addRow(method: PaymentMethod) {
+    const remaining = Math.max(totalCents - sumCents(rows.map((r) => r.amount)), 0);
+    setRows((rs) => [
+      ...rs,
+      { method, amount: remaining ? fromCents(remaining) : "", reference: "" },
+    ]);
+  }
+
+  function pickMethod(method: PaymentMethod) {
+    if (single) setRows([{ method, amount: total, reference: rows[0].reference }]);
+    else addRow(method);
+  }
+
+  function submit() {
+    setTouched(true);
+    if (!check.valid || submitting) return;
+    onSubmit(
+      rows.map((r) => ({
+        method: r.method,
+        amount: fromCents(toCents(r.amount)),
+        ...(r.reference.trim() ? { reference: r.reference.trim() } : {}),
+      })),
+    );
+  }
+
+  return (
+    <form
+      noValidate
+      onSubmit={(e) => {
+        e.preventDefault();
+        submit();
+      }}
+      className="space-y-5"
+    >
+      <div className="rounded-xl bg-muted/60 p-4 text-center">
+        <p className="text-sm text-muted-foreground">{t("pos.payment.amountDue")}</p>
+        <p className="text-4xl font-bold tracking-tight tabular-nums">{formatMoney(total)}</p>
+      </div>
+
+      <div className="grid grid-cols-4 gap-2" role="group" aria-label={t("pos.payment.method")}>
+        {PRIMARY_METHODS.map((m) => {
+          const Icon = METHOD_ICONS[m];
+          const selected = single && rows[0].method === m;
+          return (
+            <Button
+              key={m}
+              type="button"
+              variant={selected ? "default" : "outline"}
+              className="h-auto flex-col gap-1 py-2.5 text-xs"
+              aria-pressed={selected}
+              onClick={() => pickMethod(m)}
+            >
+              <Icon className="size-5" />
+              {methodLabel(m)}
+            </Button>
+          );
+        })}
+      </div>
+
+      <div className="space-y-3">
+        {rows.map((row, i) => {
+          const Icon = METHOD_ICONS[row.method];
+          const err = touched ? check.rowErrors[i] : undefined;
+          return (
+            <div key={i} className="space-y-2 rounded-lg border p-3">
+              <div className="flex items-end gap-2">
+                <Field className="flex-1">
+                  <FieldLabel htmlFor={`method-${i}`} className="sr-only">
+                    {t("pos.payment.methodShort")}
+                  </FieldLabel>
+                  <Select
+                    value={row.method}
+                    onValueChange={(v) => setRow(i, { method: v as PaymentMethod })}
+                  >
+                    <SelectTrigger id={`method-${i}`} className="w-full">
+                      <Icon className="text-muted-foreground" />
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {[...PRIMARY_METHODS, ...OTHER_METHODS].map((m) => (
+                        <SelectItem
+                          key={m}
+                          value={m}
+                          disabled={m === "CUSTOMER_CREDIT" && !customer}
+                        >
+                          {methodLabel(m)}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </Field>
+                <Field className="w-36">
+                  <FieldLabel htmlFor={`amount-${i}`} className="sr-only">
+                    {t("pos.payment.amount")}
+                  </FieldLabel>
+                  <Input
+                    id={`amount-${i}`}
+                    value={row.amount}
+                    inputMode="decimal"
+                    className="text-right text-base tabular-nums"
+                    autoFocus={i === 0}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onChange={(e) =>
+                      AMOUNT.test(e.target.value) && setRow(i, { amount: e.target.value })
+                    }
+                    aria-invalid={Boolean(err)}
+                  />
+                </Field>
+                {!single && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={t("pos.payment.removeRow")}
+                    onClick={() => setRows((rs) => rs.filter((_, j) => j !== i))}
+                  >
+                    <Trash2 />
+                  </Button>
+                )}
+              </div>
+              {(REFERENCE_REQUIRED.has(row.method) ||
+                row.method === "CARD" ||
+                row.method === "CHEQUE") && (
+                <Input
+                  value={row.reference}
+                  placeholder={
+                    row.method === "MOBILE_MONEY"
+                      ? t("pos.payment.txId")
+                      : row.method === "CHEQUE"
+                        ? t("pos.payment.chequeNo")
+                        : t("pos.payment.reference")
+                  }
+                  aria-label={t("pos.payment.referenceAria")}
+                  maxLength={100}
+                  onChange={(e) => setRow(i, { reference: e.target.value })}
+                />
+              )}
+              {row.method === "CASH" && single && quick.length > 1 && (
+                <div className="flex flex-wrap gap-1.5" aria-label={t("pos.payment.quick")}>
+                  {quick.map((c) => (
+                    <Button
+                      key={c}
+                      type="button"
+                      size="sm"
+                      variant={toCents(row.amount) === c ? "secondary" : "outline"}
+                      onClick={() => setRow(i, { amount: fromCents(c) })}
+                    >
+                      {c === totalCents ? t("pos.payment.exact") : formatMoney(fromCents(c))}
+                    </Button>
+                  ))}
+                </div>
+              )}
+              {err && <FieldError>{err}</FieldError>}
+            </div>
+          );
+        })}
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          onClick={() => addRow(rows[0].method === "CASH" ? "MOBILE_MONEY" : "CASH")}
+        >
+          <Plus /> {t("pos.payment.split")}
+        </Button>
+      </div>
+
+      <dl className="space-y-1.5 rounded-lg border p-3 text-sm">
+        <div className="flex justify-between">
+          <dt className="text-muted-foreground">{t("pos.payment.paid")}</dt>
+          <dd className="tabular-nums">{formatMoney(fromCents(check.paid))}</dd>
+        </div>
+        {check.remaining > 0 ? (
+          <div className="flex justify-between font-semibold text-destructive">
+            <dt>{t("pos.payment.remaining")}</dt>
+            <dd className="tabular-nums">{formatMoney(fromCents(check.remaining))}</dd>
+          </div>
+        ) : (
+          <div
+            className={cn(
+              "flex justify-between text-lg font-semibold",
+              check.change > 0 && "text-primary",
+            )}
+          >
+            <dt>{t("pos.payment.change")}</dt>
+            <dd className="tabular-nums">{formatMoney(fromCents(check.change))}</dd>
+          </div>
+        )}
+      </dl>
+
+      <FormAlert message={error ?? (touched ? check.formError : null)} />
+
+      <DialogFooter>
+        <Button type="button" variant="outline" onClick={onCancel} disabled={submitting}>
+          {t("pos.cancel")}
+        </Button>
+        <Button
+          type="submit"
+          size="lg"
+          disabled={submitting || (touched && !check.valid)}
+          className="min-w-44"
+        >
+          {submitting ? <Spinner aria-hidden="true" /> : null}
+          {submitting ? t("pos.payment.completing") : t("pos.payment.complete")}
+          {!submitting && (
+            <Kbd className="ml-1 bg-primary-foreground/20 text-primary-foreground">Enter</Kbd>
+          )}
+        </Button>
+      </DialogFooter>
+    </form>
+  );
+}

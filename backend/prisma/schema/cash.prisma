@@ -1,0 +1,100 @@
+// -----------------------------------------------------------------------------
+// Cash registers, shifts & cash movements
+// -----------------------------------------------------------------------------
+
+enum CashShiftStatus {
+  OPEN
+  CLOSED
+}
+
+enum CashTransactionType {
+  OPENING_FLOAT
+  CASH_SALE
+  CASH_REFUND
+  CASH_IN
+  CASH_OUT
+  CUSTOMER_PAYMENT
+  SUPPLIER_PAYMENT
+  EXPENSE
+}
+
+model CashRegister {
+  id          String   @id @default(uuid()) @db.Uuid
+  branchId    String   @db.Uuid
+  code        String   @db.VarChar(20)
+  name        String   @db.VarChar(100)
+  description String?  @db.VarChar(255)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  branch Branch      @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  shifts CashShift[]
+
+  @@unique([branchId, code])
+  @@map("cash_registers")
+}
+
+/// One cashier session on a register. Partial unique indexes (migration SQL)
+/// guarantee at most one OPEN shift per register and per cashier.
+model CashShift {
+  id             String          @id @default(uuid()) @db.Uuid
+  shiftNumber    String          @unique @db.VarChar(50)
+  cashRegisterId String          @db.Uuid
+  branchId       String          @db.Uuid
+  cashierId      String          @db.Uuid
+  status         CashShiftStatus @default(OPEN)
+  openingBalance Decimal         @db.Decimal(14, 2)
+  expectedCash   Decimal?        @db.Decimal(14, 2) // computed at close
+  actualCash     Decimal?        @db.Decimal(14, 2) // counted at close
+  difference     Decimal?        @db.Decimal(14, 2) // actual - expected (+ over / - short)
+  openingNote    String?         @db.VarChar(500)
+  closingNote    String?         @db.VarChar(500)
+  openedAt       DateTime        @default(now())
+  closedAt       DateTime?
+  closedById     String?         @db.Uuid
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  cashRegister CashRegister @relation(fields: [cashRegisterId], references: [id], onDelete: Restrict)
+  branch       Branch       @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  cashier      User         @relation("ShiftCashier", fields: [cashierId], references: [id], onDelete: Restrict)
+  closedBy     User?        @relation("ShiftClosedBy", fields: [closedById], references: [id], onDelete: Restrict)
+
+  transactions     CashTransaction[]
+  sales            Sale[]
+  payments         Payment[]
+  saleReturns      SaleReturn[]
+  customerPayments CustomerPayment[]
+  supplierPayments SupplierPayment[]
+  expenses         Expense[]
+
+  @@index([cashRegisterId, status])
+  @@index([cashierId, status])
+  @@index([branchId, openedAt])
+  @@map("cash_shifts")
+}
+
+/// Every movement of physical cash in a drawer. `amount` is always positive;
+/// the type determines direction (see cash register service).
+model CashTransaction {
+  id            String              @id @default(uuid()) @db.Uuid
+  cashShiftId   String              @db.Uuid
+  type          CashTransactionType
+  amount        Decimal             @db.Decimal(14, 2)
+  balanceAfter  Decimal             @db.Decimal(14, 2)
+  saleId        String?             @db.Uuid
+  referenceType String?             @db.VarChar(50)
+  referenceId   String?             @db.Uuid
+  reason        String?             @db.VarChar(500)
+  createdById   String              @db.Uuid
+  createdAt     DateTime            @default(now())
+
+  cashShift CashShift @relation(fields: [cashShiftId], references: [id], onDelete: Restrict)
+  sale      Sale?     @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  createdBy User      @relation(fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([cashShiftId, createdAt])
+  @@index([saleId])
+  @@map("cash_transactions")
+}

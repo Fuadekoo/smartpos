@@ -1,0 +1,27 @@
+# Dependencies and build output (each app also has its own .gitignore)
+node_modules/
+dist/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+
+# Generated code
+backend/src/generated/
+
+# Environment files: never commit secrets. Examples are committed.
+.env
+.env.*
+!.env.example
+
+# Logs and OS / editor files
+*.log
+npm-debug.log*
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# The apps install separately; no root lockfile
+/package-lock.json

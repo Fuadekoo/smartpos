@@ -1,0 +1,111 @@
+// -----------------------------------------------------------------------------
+// Invoicing & electronic tax submission (e-invoicing is deferred, see docs/PHASE-10-E-INVOICING.txt)
+// -----------------------------------------------------------------------------
+
+enum InvoiceType {
+  SALE
+  CREDIT_NOTE
+}
+
+enum EInvoiceStatus {
+  NOT_REQUIRED
+  PENDING
+  SUBMITTING
+  SUBMITTED
+  ACCEPTED
+  REJECTED
+  FAILED
+  CANCELLED
+}
+
+enum SubmissionStatus {
+  SUCCESS
+  REJECTED
+  ERROR
+  TIMEOUT
+}
+
+/// Locally generated tax invoice / credit note. Generation is independent of
+/// electronic submission, so the POS keeps working when the provider is down.
+model Invoice {
+  id             String      @id @default(uuid()) @db.Uuid
+  invoiceNumber  String      @unique @db.VarChar(50)
+  type           InvoiceType @default(SALE)
+  saleId         String?     @db.Uuid
+  saleReturnId   String?     @db.Uuid
+  branchId       String      @db.Uuid
+  issueDate      DateTime    @default(now())
+  currency       String      @default("ETB") @db.VarChar(3)
+  sellerSnapshot Json // seller name, TIN, address at issue time
+  buyerSnapshot  Json? // buyer name, TIN at issue time
+  linesSnapshot  Json
+  subtotal       Decimal     @db.Decimal(14, 2)
+  discountTotal  Decimal     @default(0) @db.Decimal(14, 2)
+  taxTotal       Decimal     @db.Decimal(14, 2)
+  grandTotal     Decimal     @db.Decimal(14, 2)
+
+  eInvoiceStatus     EInvoiceStatus @default(PENDING)
+  provider           String?        @db.VarChar(50)
+  externalInvoiceId  String?        @db.VarChar(150)
+  externalReference  String?        @db.VarChar(255)
+  verificationData   Json? // provider-returned data (e.g. QR payload), stored as-is
+  submissionAttempts Int            @default(0)
+  lastAttemptAt      DateTime?
+  nextRetryAt        DateTime?
+  lastError          String?        @db.VarChar(2000)
+  acceptedAt         DateTime?
+  createdAt          DateTime       @default(now())
+  updatedAt          DateTime       @updatedAt
+
+  sale        Sale?                @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  saleReturn  SaleReturn?          @relation(fields: [saleReturnId], references: [id], onDelete: Restrict)
+  branch      Branch               @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  submissions EInvoiceSubmission[]
+  events      InvoiceEvent[]
+
+  @@index([saleId])
+  @@index([saleReturnId])
+  @@index([eInvoiceStatus, nextRetryAt])
+  @@index([branchId, issueDate])
+  @@map("invoices")
+}
+
+/// Raw record of every submission attempt to the e-invoice provider.
+model EInvoiceSubmission {
+  id              String           @id @default(uuid()) @db.Uuid
+  invoiceId       String           @db.Uuid
+  provider        String           @db.VarChar(50)
+  attemptNumber   Int
+  idempotencyKey  String           @db.VarChar(100)
+  status          SubmissionStatus
+  httpStatus      Int?
+  requestPayload  Json
+  responsePayload Json?
+  errorMessage    String?          @db.VarChar(2000)
+  durationMs      Int?
+  submittedAt     DateTime         @default(now())
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@unique([invoiceId, attemptNumber])
+  @@index([invoiceId])
+  @@map("einvoice_submissions")
+}
+
+/// Append-only audit trail of an invoice's lifecycle.
+model InvoiceEvent {
+  id         String          @id @default(uuid()) @db.Uuid
+  invoiceId  String          @db.Uuid
+  event      String          @db.VarChar(50)
+  fromStatus EInvoiceStatus?
+  toStatus   EInvoiceStatus?
+  message    String?         @db.VarChar(1000)
+  actorId    String?         @db.Uuid
+  createdAt  DateTime        @default(now())
+
+  invoice Invoice @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+  actor   User?   @relation(fields: [actorId], references: [id], onDelete: SetNull)
+
+  @@index([invoiceId, createdAt])
+  @@map("invoice_events")
+}

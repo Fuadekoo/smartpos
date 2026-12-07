@@ -1,0 +1,81 @@
+// -----------------------------------------------------------------------------
+// Branches, business settings & document numbering
+// -----------------------------------------------------------------------------
+
+model Branch {
+  id        String   @id @default(uuid()) @db.Uuid
+  code      String   @unique @db.VarChar(20)
+  name      String   @db.VarChar(150)
+  address   String?  @db.VarChar(255)
+  city      String?  @db.VarChar(100)
+  region    String?  @db.VarChar(100)
+  phone     String?  @db.VarChar(30)
+  email     String?  @db.VarChar(255)
+  tinNumber String?  @db.VarChar(50)
+  managerId String?  @db.Uuid
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  manager User? @relation("BranchManager", fields: [managerId], references: [id], onDelete: SetNull)
+
+  users            UserBranch[]
+  defaultForUsers  User[]            @relation("UserDefaultBranch")
+  inventories      Inventory[]
+  stockBatches     StockBatch[]
+  stockMovements   StockMovement[]
+  stockAdjustments StockAdjustment[]
+  transfersOut     StockTransfer[]   @relation("TransferFrom")
+  transfersIn      StockTransfer[]   @relation("TransferTo")
+  productPrices    ProductPrice[]
+  sales            Sale[]
+  saleReturns      SaleReturn[]
+  purchases        Purchase[]
+  goodsReceipts    GoodsReceipt[]
+  purchaseReturns  PurchaseReturn[]
+  supplierPayments SupplierPayment[]
+  customerPayments CustomerPayment[]
+  customers        Customer[]
+  expenses         Expense[]
+  cashRegisters    CashRegister[]
+  cashShifts       CashShift[]
+  invoices         Invoice[]
+  settings         BusinessSetting[]
+  auditLogs        AuditLog[]
+
+  @@index([isActive])
+  @@map("branches")
+}
+
+/// Key/value configuration. branchId = null means a global setting; a branch
+/// row overrides the global value. Uniqueness of global keys is enforced by a
+/// partial unique index in the migration (NULLs are distinct in PostgreSQL).
+model BusinessSetting {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @db.VarChar(100)
+  value       Json
+  description String?  @db.VarChar(255)
+  branchId    String?  @db.Uuid
+  updatedById String?  @db.Uuid
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@unique([branchId, key])
+  @@index([key])
+  @@map("business_settings")
+}
+
+/// Atomic document numbering (invoice, receipt, PO...). `scope` encodes the
+/// document type, branch and period, e.g. "SALE_INVOICE:HQ:2026".
+/// Incremented with UPDATE ... RETURNING inside the owning transaction.
+model DocumentSequence {
+  scope     String   @id @db.VarChar(100)
+  prefix    String   @db.VarChar(30)
+  lastValue Int      @default(0)
+  padding   Int      @default(6)
+  updatedAt DateTime @updatedAt
+
+  @@map("document_sequences")
+}

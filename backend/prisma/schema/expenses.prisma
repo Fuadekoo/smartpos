@@ -1,0 +1,50 @@
+// -----------------------------------------------------------------------------
+// Expenses
+// -----------------------------------------------------------------------------
+
+model ExpenseCategory {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique @db.VarChar(100)
+  description String?  @db.VarChar(255)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  expenses Expense[]
+
+  @@map("expense_categories")
+}
+
+model Expense {
+  id            String        @id @default(uuid()) @db.Uuid
+  expenseNumber String        @unique @db.VarChar(50)
+  branchId      String        @db.Uuid
+  categoryId    String        @db.Uuid
+  amount        Decimal       @db.Decimal(14, 2) // total paid, incl. tax
+  taxAmount     Decimal       @default(0) @db.Decimal(14, 2)
+  paymentMethod PaymentMethod
+  reference     String?       @db.VarChar(100)
+  payee         String?       @db.VarChar(200)
+  description   String        @db.VarChar(1000)
+  expenseDate   DateTime      @db.Date
+  receiptUrl    String?       @db.VarChar(500)
+  cashShiftId   String?       @db.Uuid
+  createdById   String        @db.Uuid
+  isVoided      Boolean       @default(false)
+  voidedById    String?       @db.Uuid
+  voidedAt      DateTime?
+  voidReason    String?       @db.VarChar(500)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  branch    Branch          @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  category  ExpenseCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  cashShift CashShift?      @relation(fields: [cashShiftId], references: [id], onDelete: Restrict)
+  createdBy User            @relation("ExpenseCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  voidedBy  User?           @relation("ExpenseVoidedBy", fields: [voidedById], references: [id], onDelete: Restrict)
+
+  @@index([branchId, expenseDate])
+  @@index([categoryId, expenseDate])
+  @@index([expenseDate])
+  @@map("expenses")
+}

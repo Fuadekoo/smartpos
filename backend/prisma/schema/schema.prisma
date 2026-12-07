@@ -1,0 +1,44 @@
+// =============================================================================
+// Supermarket Inventory Management & POS — database schema (PostgreSQL)
+//
+// The schema is split by domain. Prisma merges every *.prisma file in this
+// folder, and a model can reference models defined in any other file.
+//
+//   schema.prisma        generator + datasource (this file)
+//   shared.prisma        enums used by several domains (payment method/status…)
+//   identity.prisma      roles, permissions, users, sessions, password resets
+//   organization.prisma  branches, business settings, document numbering
+//   catalog.prisma       categories, brands, units, tax categories, products, prices
+//   inventory.prisma     stock levels, batches, movements, adjustments, transfers
+//   customers.prisma     customers, credit ledger, payments, loyalty
+//   sales.prisma         sales, line items, payments, returns
+//   purchasing.prisma    suppliers, purchase orders, receipts, returns, payments
+//   expenses.prisma      expense categories and expenses
+//   cash.prisma          cash registers, shifts, cash movements
+//   invoicing.prisma     invoices and e-invoice submissions (deferred feature)
+//   audit.prisma         audit log, idempotency keys
+//
+// Conventions
+//   * Primary keys are UUIDs.
+//   * Money:       Decimal(14,2)   — never JS floats.
+//   * Unit costs:  Decimal(14,4)   — extra precision for weighted-average costing.
+//   * Quantities:  Decimal(14,3)   — supports weighed goods (kg, litre).
+//   * Rates (%):   Decimal(7,4)    — e.g. 15.0000 for 15 %.
+//   * Financial / stock records are never hard-deleted; they are cancelled,
+//     voided or reversed with compensating records.
+//   * Constraints Prisma cannot express (CHECKs, partial unique indexes) live in
+//     the migration SQL — see prisma/migrations/*_init/migration.sql.
+// =============================================================================
+
+generator client {
+  provider               = "prisma-client"
+  output                 = "../../src/generated/prisma"
+  moduleFormat           = "esm"
+  runtime                = "nodejs"
+  importFileExtension    = "js"
+  generatedFileExtension = "ts"
+}
+
+datasource db {
+  provider = "postgresql"
+}

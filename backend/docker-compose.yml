@@ -1,0 +1,72 @@
+# Production-style stack: PostgreSQL + one-off migrate/seed job + API.
+#
+#   cp .env.example .env        # set JWT secrets, CORS_ORIGINS, SEED_ADMIN_PASSWORD
+#   export POSTGRES_PASSWORD=... # or put it in .env
+#   docker compose up -d --build
+#
+# The API starts only after migrations (and the idempotent seed) succeed.
+name: supermarket-pos
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-supermarket}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-supermarket}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-supermarket} -d ${POSTGRES_DB:-supermarket}']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    # Not published to the host by default; uncomment for local admin tools.
+    # ports: ['5432:5432']
+
+  migrate:
+    build:
+      context: .
+      target: migrate
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://${POSTGRES_USER:-supermarket}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-supermarket}?schema=public
+    depends_on:
+      db:
+        condition: service_healthy
+    # Same volume as the API: the seed links sample product pictures found in
+    # uploads/products to the sample products.
+    volumes:
+      - appdata:/app/data
+    restart: 'no'
+
+  api:
+    build:
+      context: .
+      target: runtime
+    env_file: .env
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 4000
+      DATABASE_URL: postgresql://${POSTGRES_USER:-supermarket}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-supermarket}?schema=public
+      # Behind one reverse proxy (nginx/Traefik) so client IPs and rate limits are correct.
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      # API docs reveal the full API surface; enable explicitly if you need them.
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-false}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - '${API_PORT:-4000}:4000'
+    restart: unless-stopped
+    stop_grace_period: 15s
+    # Uploaded product images (DATA_DIR). Back this up together with the database.
+    volumes:
+      - appdata:/app/data
+
+volumes:
+  pgdata:
+  appdata:

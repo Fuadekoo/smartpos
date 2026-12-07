@@ -1,0 +1,217 @@
+// -----------------------------------------------------------------------------
+// Inventory: stock levels, batches, movements, adjustments & transfers
+// -----------------------------------------------------------------------------
+
+enum StockMovementType {
+  OPENING_STOCK
+  PURCHASE_RECEIPT
+  PURCHASE_RETURN
+  SALE
+  SALE_RETURN
+  SALE_CANCELLATION
+  ADJUSTMENT_IN
+  ADJUSTMENT_OUT
+  TRANSFER_OUT
+  TRANSFER_IN
+  EXPIRED
+  DAMAGED
+}
+
+enum StockReferenceType {
+  OPENING
+  GOODS_RECEIPT
+  PURCHASE_RETURN
+  SALE
+  SALE_RETURN
+  STOCK_ADJUSTMENT
+  STOCK_TRANSFER
+}
+
+enum AdjustmentReason {
+  OPENING_STOCK
+  STOCK_COUNT
+  DAMAGE
+  EXPIRY
+  THEFT
+  LOSS
+  FOUND
+  CORRECTION
+  OTHER
+}
+
+enum StockTransferStatus {
+  DRAFT
+  IN_TRANSIT
+  RECEIVED
+  CANCELLED
+}
+
+/// Current stock per branch/product. Only ever changed together with a
+/// StockMovement row in the same transaction. `version` supports optimistic
+/// concurrency; a CHECK constraint forbids negative quantities.
+model Inventory {
+  id             String    @id @default(uuid()) @db.Uuid
+  branchId       String    @db.Uuid
+  productId      String    @db.Uuid
+  quantity       Decimal   @default(0) @db.Decimal(14, 3)
+  averageCost    Decimal   @default(0) @db.Decimal(14, 4)
+  minStockLevel  Decimal?  @db.Decimal(14, 3) // branch override of Product.minStockLevel
+  binLocation    String?   @db.VarChar(50)
+  version        Int       @default(0)
+  lastMovementAt DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  branch  Branch  @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  @@unique([branchId, productId])
+  @@index([productId])
+  @@map("inventories")
+}
+
+model StockBatch {
+  id                String    @id @default(uuid()) @db.Uuid
+  branchId          String    @db.Uuid
+  productId         String    @db.Uuid
+  batchNumber       String    @db.VarChar(64)
+  lotNumber         String?   @db.VarChar(64)
+  manufactureDate   DateTime? @db.Date
+  expiryDate        DateTime? @db.Date
+  quantityReceived  Decimal   @db.Decimal(14, 3)
+  quantityRemaining Decimal   @db.Decimal(14, 3)
+  unitCost          Decimal   @db.Decimal(14, 4)
+  receivedAt        DateTime  @default(now())
+  isActive          Boolean   @default(true)
+  createdAt         DateTime  @default(now())
+  updatedAt         DateTime  @updatedAt
+
+  branch  Branch  @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  product Product @relation(fields: [productId], references: [id], onDelete: Restrict)
+
+  stockMovements       StockMovement[]
+  saleItemBatches      SaleItemBatch[]
+  goodsReceiptItems    GoodsReceiptItem[]
+  stockAdjustmentItems StockAdjustmentItem[]
+  stockTransferItems   StockTransferItem[]
+  purchaseReturnItems  PurchaseReturnItem[]
+  saleReturnItems      SaleReturnItem[]
+
+  @@unique([branchId, productId, batchNumber])
+  @@index([productId, expiryDate])
+  @@index([branchId, expiryDate])
+  @@map("stock_batches")
+}
+
+/// Immutable ledger of every inventory change.
+model StockMovement {
+  id             String             @id @default(uuid()) @db.Uuid
+  branchId       String             @db.Uuid
+  productId      String             @db.Uuid
+  batchId        String?            @db.Uuid
+  type           StockMovementType
+  quantityChange Decimal            @db.Decimal(14, 3) // signed: + in, - out
+  quantityBefore Decimal            @db.Decimal(14, 3)
+  quantityAfter  Decimal            @db.Decimal(14, 3)
+  unitCost       Decimal            @db.Decimal(14, 4)
+  totalCost      Decimal            @db.Decimal(14, 2)
+  referenceType  StockReferenceType
+  referenceId    String?            @db.Uuid
+  referenceNo    String?            @db.VarChar(50)
+  note           String?            @db.VarChar(500)
+  performedById  String             @db.Uuid
+  createdAt      DateTime           @default(now())
+
+  branch      Branch      @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  product     Product     @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch       StockBatch? @relation(fields: [batchId], references: [id], onDelete: Restrict)
+  performedBy User        @relation(fields: [performedById], references: [id], onDelete: Restrict)
+
+  @@index([branchId, productId, createdAt])
+  @@index([productId, createdAt])
+  @@index([referenceType, referenceId])
+  @@index([type, createdAt])
+  @@index([createdAt])
+  @@map("stock_movements")
+}
+
+model StockAdjustment {
+  id               String           @id @default(uuid()) @db.Uuid
+  adjustmentNumber String           @unique @db.VarChar(50)
+  branchId         String           @db.Uuid
+  reason           AdjustmentReason
+  note             String?          @db.VarChar(500)
+  createdById      String           @db.Uuid
+  approvedById     String?          @db.Uuid
+  createdAt        DateTime         @default(now())
+
+  branch     Branch                @relation(fields: [branchId], references: [id], onDelete: Restrict)
+  createdBy  User                  @relation("AdjustmentCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  approvedBy User?                 @relation("AdjustmentApprovedBy", fields: [approvedById], references: [id], onDelete: Restrict)
+  items      StockAdjustmentItem[]
+
+  @@index([branchId, createdAt])
+  @@map("stock_adjustments")
+}
+
+model StockAdjustmentItem {
+  id                String  @id @default(uuid()) @db.Uuid
+  stockAdjustmentId String  @db.Uuid
+  productId         String  @db.Uuid
+  batchId           String? @db.Uuid
+  quantityBefore    Decimal @db.Decimal(14, 3)
+  quantityChange    Decimal @db.Decimal(14, 3) // signed
+  quantityAfter     Decimal @db.Decimal(14, 3)
+  unitCost          Decimal @db.Decimal(14, 4)
+
+  stockAdjustment StockAdjustment @relation(fields: [stockAdjustmentId], references: [id], onDelete: Cascade)
+  product         Product         @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch           StockBatch?     @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@index([stockAdjustmentId])
+  @@index([productId])
+  @@map("stock_adjustment_items")
+}
+
+model StockTransfer {
+  id             String              @id @default(uuid()) @db.Uuid
+  transferNumber String              @unique @db.VarChar(50)
+  fromBranchId   String              @db.Uuid
+  toBranchId     String              @db.Uuid
+  status         StockTransferStatus @default(DRAFT)
+  note           String?             @db.VarChar(500)
+  createdById    String              @db.Uuid
+  receivedById   String?             @db.Uuid
+  dispatchedAt   DateTime?
+  receivedAt     DateTime?
+  cancelledAt    DateTime?
+  createdAt      DateTime            @default(now())
+  updatedAt      DateTime            @updatedAt
+
+  fromBranch Branch              @relation("TransferFrom", fields: [fromBranchId], references: [id], onDelete: Restrict)
+  toBranch   Branch              @relation("TransferTo", fields: [toBranchId], references: [id], onDelete: Restrict)
+  createdBy  User                @relation("TransferCreatedBy", fields: [createdById], references: [id], onDelete: Restrict)
+  receivedBy User?               @relation("TransferReceivedBy", fields: [receivedById], references: [id], onDelete: Restrict)
+  items      StockTransferItem[]
+
+  @@index([fromBranchId, status])
+  @@index([toBranchId, status])
+  @@map("stock_transfers")
+}
+
+model StockTransferItem {
+  id               String  @id @default(uuid()) @db.Uuid
+  stockTransferId  String  @db.Uuid
+  productId        String  @db.Uuid
+  batchId          String? @db.Uuid
+  quantity         Decimal @db.Decimal(14, 3)
+  quantityReceived Decimal @default(0) @db.Decimal(14, 3)
+  unitCost         Decimal @db.Decimal(14, 4)
+
+  stockTransfer StockTransfer @relation(fields: [stockTransferId], references: [id], onDelete: Cascade)
+  product       Product       @relation(fields: [productId], references: [id], onDelete: Restrict)
+  batch         StockBatch?   @relation(fields: [batchId], references: [id], onDelete: Restrict)
+
+  @@index([stockTransferId])
+  @@map("stock_transfer_items")
+}

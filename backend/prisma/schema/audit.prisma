@@ -1,0 +1,52 @@
+// -----------------------------------------------------------------------------
+// Auditing & request safety (idempotency)
+// -----------------------------------------------------------------------------
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @db.Uuid
+  branchId   String?  @db.Uuid
+  action     String   @db.VarChar(100) // e.g. SALE_CANCELLED, USER_ROLE_CHANGED
+  entityType String   @db.VarChar(50)
+  entityId   String?  @db.VarChar(100)
+  oldValues  Json?
+  newValues  Json?
+  metadata   Json?
+  ipAddress  String?  @db.VarChar(64)
+  userAgent  String?  @db.VarChar(512)
+  requestId  String?  @db.VarChar(128)
+  createdAt  DateTime @default(now())
+
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+  branch Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+
+  @@index([entityType, entityId])
+  @@index([userId, createdAt])
+  @@index([branchId, createdAt])
+  @@index([action, createdAt])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+/// Stored responses for requests carrying an Idempotency-Key header, so a
+/// retried checkout/payment returns the original result instead of repeating it.
+model IdempotencyKey {
+  id           String    @id @default(uuid()) @db.Uuid
+  key          String    @db.VarChar(100)
+  userId       String    @db.Uuid
+  method       String    @db.VarChar(10)
+  path         String    @db.VarChar(255)
+  requestHash  String    @db.VarChar(128)
+  statusCode   Int?
+  responseBody Json?
+  lockedAt     DateTime?
+  completedAt  DateTime?
+  expiresAt    DateTime
+  createdAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, key])
+  @@index([expiresAt])
+  @@map("idempotency_keys")
+}

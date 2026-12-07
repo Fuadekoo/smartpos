@@ -1,0 +1,160 @@
+// -----------------------------------------------------------------------------
+// Identity, access control & sessions
+// -----------------------------------------------------------------------------
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique @db.VarChar(50) // e.g. ADMIN
+  displayName String   @db.VarChar(100)
+  description String?  @db.VarChar(255)
+  isSystem    Boolean  @default(false) // system roles cannot be deleted/renamed
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  users       User[]
+  permissions RolePermission[]
+
+  @@map("roles")
+}
+
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique @db.VarChar(100) // e.g. "products:create"
+  module      String   @db.VarChar(50)
+  action      String   @db.VarChar(50)
+  description String?  @db.VarChar(255)
+  createdAt   DateTime @default(now())
+
+  roles RolePermission[]
+
+  @@index([module])
+  @@map("permissions")
+}
+
+model RolePermission {
+  roleId       String   @db.Uuid
+  permissionId String   @db.Uuid
+  createdAt    DateTime @default(now())
+
+  role       Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+  @@index([permissionId])
+  @@map("role_permissions")
+}
+
+model User {
+  id                  String    @id @default(uuid()) @db.Uuid
+  firstName           String    @db.VarChar(100)
+  lastName            String    @db.VarChar(100)
+  email               String    @unique @db.VarChar(255)
+  username            String?   @unique @db.VarChar(50)
+  phone               String?   @db.VarChar(30)
+  passwordHash        String
+  roleId              String    @db.Uuid
+  isActive            Boolean   @default(true)
+  hasAllBranchAccess  Boolean   @default(false)
+  defaultBranchId     String?   @db.Uuid
+  mustChangePassword  Boolean   @default(false)
+  failedLoginAttempts Int       @default(0)
+  /// Incremented on password change, logout-all, admin reset and deactivation;
+  /// access tokens carrying an older version are rejected immediately.
+  tokenVersion        Int       @default(0)
+  lockedUntil         DateTime?
+  lastLoginAt         DateTime?
+  passwordChangedAt   DateTime?
+  deactivatedAt       DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+
+  role          Role    @relation(fields: [roleId], references: [id], onDelete: Restrict)
+  defaultBranch Branch? @relation("UserDefaultBranch", fields: [defaultBranchId], references: [id], onDelete: SetNull)
+
+  branches            UserBranch[]
+  managedBranches     Branch[]             @relation("BranchManager")
+  refreshTokens       RefreshToken[]
+  passwordResetTokens PasswordResetToken[]
+  auditLogs           AuditLog[]
+
+  stockMovements        StockMovement[]
+  stockAdjustments      StockAdjustment[] @relation("AdjustmentCreatedBy")
+  approvedAdjustments   StockAdjustment[] @relation("AdjustmentApprovedBy")
+  transfersCreated      StockTransfer[]   @relation("TransferCreatedBy")
+  transfersReceived     StockTransfer[]   @relation("TransferReceivedBy")
+  sales                 Sale[]            @relation("SaleCashier")
+  salesCancelled        Sale[]            @relation("SaleCancelledBy")
+  salesCancelAuthorized Sale[]            @relation("SaleCancelAuthorizedBy")
+  payments              Payment[]
+  saleReturnsProcessed  SaleReturn[]      @relation("ReturnProcessedBy")
+  saleReturnsAuthorized SaleReturn[]      @relation("ReturnAuthorizedBy")
+  purchasesCreated      Purchase[]        @relation("PurchaseCreatedBy")
+  purchasesApproved     Purchase[]        @relation("PurchaseApprovedBy")
+  goodsReceipts         GoodsReceipt[]
+  purchaseReturns       PurchaseReturn[]
+  supplierPayments      SupplierPayment[]
+  customerPayments      CustomerPayment[]
+  expensesCreated       Expense[]         @relation("ExpenseCreatedBy")
+  expensesVoided        Expense[]         @relation("ExpenseVoidedBy")
+  cashShifts            CashShift[]       @relation("ShiftCashier")
+  cashShiftsClosed      CashShift[]       @relation("ShiftClosedBy")
+  cashTransactions      CashTransaction[]
+  invoiceEvents         InvoiceEvent[]
+  productsCreated       Product[]         @relation("ProductCreatedBy")
+  idempotencyKeys       IdempotencyKey[]
+
+  @@index([roleId])
+  @@index([isActive])
+  @@map("users")
+}
+
+/// Branches a user may access (ignored when hasAllBranchAccess = true).
+model UserBranch {
+  userId    String   @db.Uuid
+  branchId  String   @db.Uuid
+  createdAt DateTime @default(now())
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@id([userId, branchId])
+  @@index([branchId])
+  @@map("user_branches")
+}
+
+/// Refresh tokens are stored hashed. `familyId` groups rotated tokens so reuse
+/// of an old token revokes the whole family (token theft detection).
+model RefreshToken {
+  id           String    @id @default(uuid()) @db.Uuid
+  userId       String    @db.Uuid
+  tokenHash    String    @unique @db.VarChar(128)
+  familyId     String    @db.Uuid
+  expiresAt    DateTime
+  revokedAt    DateTime?
+  revokeReason String?   @db.VarChar(100)
+  replacedById String?   @db.Uuid
+  createdByIp  String?   @db.VarChar(64)
+  userAgent    String?   @db.VarChar(512)
+  createdAt    DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+  @@index([expiresAt])
+  @@map("refresh_tokens")
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid()) @db.Uuid
+  userId    String    @db.Uuid
+  tokenHash String    @unique @db.VarChar(128)
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("password_reset_tokens")
+}

@@ -1,0 +1,226 @@
+===============================================================================
+ PHASE 10 - ETHIOPIAN ELECTRONIC INVOICING  (DEFERRED - implementation note)
+===============================================================================
+
+Status   : NOT IMPLEMENTED. Deferred on 2026-11-20 at the owner's request.
+Purpose  : Everything needed to build this phase later, without re-planning.
+Rule     : Do NOT invent government API endpoints, authentication methods,
+           payload formats or compliance rules. Build the real connector only
+           from the official Ministry of Revenue (MoR) / e-invoicing technical
+           documentation and the credentials it issues.
+
+-------------------------------------------------------------------------------
+1. WHAT ALREADY EXISTS (built in Phases 2-6, ready to use)
+-------------------------------------------------------------------------------
+
+Database (prisma/schema.prisma, already migrated):
+  - enum InvoiceType       SALE | CREDIT_NOTE
+  - enum EInvoiceStatus    NOT_REQUIRED | PENDING | SUBMITTING | SUBMITTED |
+                           ACCEPTED | REJECTED | FAILED | CANCELLED
+  - enum SubmissionStatus  SUCCESS | REJECTED | ERROR | TIMEOUT
+  - model Invoice
+      invoiceNumber (unique), type, saleId?, saleReturnId?, branchId,
+      issueDate, currency (default ETB),
+      sellerSnapshot (Json), buyerSnapshot (Json?), linesSnapshot (Json),
+      subtotal, discountTotal, taxTotal, grandTotal,
+      eInvoiceStatus, provider, externalInvoiceId, externalReference,
+      verificationData (Json? - store provider data such as a QR payload as-is),
+      submissionAttempts, lastAttemptAt, nextRetryAt, lastError, acceptedAt
+      Indexes: (eInvoiceStatus, nextRetryAt) for the retry worker.
+      Partial unique index: one SALE invoice per sale
+        ("invoices_one_sale_invoice_per_sale", in the init migration).
+  - model EInvoiceSubmission   one row per attempt (request/response payloads,
+                               httpStatus, error, durationMs, idempotencyKey)
+                               unique (invoiceId, attemptNumber)
+  - model InvoiceEvent         append-only audit trail (event, from/to status,
+                               message, actorId)
+
+Other pieces:
+  - Document numbers: DOCUMENT_PREFIXES.SALE_INVOICE = 'INV' and
+    DOCUMENT_PREFIXES.CREDIT_NOTE = 'CRN' in src/services/documentNumber.service.ts
+    (use nextDocumentNumber(tx, 'CREDIT_NOTE', branchCode) for credit notes;
+    a sale already receives its INV number at checkout).
+  - Permissions (src/constants/permissions.ts):
+      invoices:view    - cashier, accountant, admin, manager
+      invoices:manage  - accountant, admin, manager (submit / retry)
+  - Business setting seeded: key 'einvoice' = { enabled: false, provider: null }
+    (prisma/seeds/reference.seed.ts). Add its schema to
+    src/services/settings.service.ts when implementing.
+  - Seller data: setting 'business.profile' (name, legalName, tinNumber,
+    address, phone, email) + Branch.tinNumber / address.
+  - Buyer data: Customer.name, Customer.tinNumber (snapshot at issue time).
+  - Tax data: every SaleItem stores taxRate and taxAmount snapshots;
+    SaleReturnItem stores taxAmount and lineTotal.
+
+-------------------------------------------------------------------------------
+2. HOOK POINTS (where invoices get created)
+-------------------------------------------------------------------------------
+
+  a) Sale completed  - src/services/pos.service.ts, function completeSale(),
+     right after step "8. Finalise the sale header" and BEFORE the
+     SALE_COMPLETED audit record. Inside the same transaction:
+       await invoiceService.createForSale(tx, saleId, ctx)
+     It only writes local rows. It must never call the provider here.
+
+  b) Sale returned   - src/services/saleReturn.service.ts, before the
+     SALE_RETURNED audit record:
+       await invoiceService.createCreditNote(tx, returnId, ctx)
+
+  c) Sale cancelled  - src/services/sale.service.ts cancel():
+       - invoice not yet submitted -> mark CANCELLED (+ InvoiceEvent)
+       - invoice already ACCEPTED  -> issue a full credit note instead
+         (confirm with the official rules which is required).
+
+  When setting einvoice.enabled = false, create invoices with
+  eInvoiceStatus = NOT_REQUIRED (local tax invoices still exist).
+
+-------------------------------------------------------------------------------
+3. FILES TO CREATE (layered architecture: routes/controllers/services/
+   repositories/validators - no modules/ folder)
+-------------------------------------------------------------------------------
+
+  src/repositories/invoice.repository.ts
+      findById, list, lock (SELECT ... FOR UPDATE), create, update,
+      addSubmission, addEvent, findDueForRetry(limit) using
+      "FOR UPDATE SKIP LOCKED" so several workers never take the same invoice.
+
+  src/services/invoice.service.ts
+      createForSale(tx, saleId, ctx)      - build snapshots + totals from the sale
+      createCreditNote(tx, returnId, ctx) - from the return; references the
+                                            original invoice
+      list / getById / render (printable invoice: json | text | html, like
+      src/services/receipt.service.ts)
+
+  src/services/einvoice/provider.ts           (the provider interface)
+  src/services/einvoice/providers/sandbox.provider.ts
+  src/services/einvoice/providers/mor.provider.ts   (ONLY from official docs)
+  src/services/einvoice/registry.ts           (picks provider from config)
+  src/services/einvoiceSubmission.service.ts  (submit, retry, status sync)
+  src/jobs/einvoiceWorker.ts                  (retry loop, started by server.ts,
+                                               stopped via onShutdown())
+
+  src/validators/invoice.validator.ts
+  src/controllers/invoice.controller.ts
+  src/routes/invoice.routes.ts   -> register in src/routes/index.ts as /invoices
+
+-------------------------------------------------------------------------------
+4. PROVIDER INTERFACE (provider-agnostic; no assumptions about the real API)
+-------------------------------------------------------------------------------
+
+  interface EInvoiceProvider {
+    readonly code: string;                       // 'sandbox', 'mor', ...
+    validate(invoice: InvoicePayload): ValidationResult;      // local checks
+    submit(invoice: InvoicePayload, ctx: { idempotencyKey: string }):
+      Promise<SubmissionResult>;
+    getStatus(ref: { externalInvoiceId: string }): Promise<SubmissionResult>;
+    cancel?(ref, reason): Promise<SubmissionResult>;          // if supported
+  }
+
+  type SubmissionResult =
+    | { outcome: 'ACCEPTED';  externalInvoiceId; externalReference?; verificationData?; raw }
+    | { outcome: 'SUBMITTED'; externalInvoiceId; raw }         // async acceptance
+    | { outcome: 'REJECTED';  errors: string[]; raw }          // do NOT retry
+    | { outcome: 'RETRYABLE'; error: string; httpStatus?; raw } // network/5xx/timeout
+
+  InvoicePayload is OUR internal shape (built from the snapshots). Each
+  provider maps it to its own format. Keep raw request/response bodies in
+  EInvoiceSubmission (redact credentials before storing).
+
+  Sandbox provider: accepts everything except a configurable failure pattern,
+  returns fake references prefixed "SANDBOX-", can simulate timeouts. Used by
+  tests and for training. It must be impossible to enable in production
+  together with a real TIN unless explicitly configured.
+
+-------------------------------------------------------------------------------
+5. SUBMISSION, RETRY AND STATUS RULES
+-------------------------------------------------------------------------------
+
+  - Generation is separate from submission. Checkout and returns only create
+    local invoices (status PENDING) inside their transaction; the POS keeps
+    working when the provider is down.
+  - Worker picks PENDING / FAILED invoices whose nextRetryAt <= now:
+      PENDING/FAILED -> SUBMITTING (commit) -> call provider -> record attempt
+        ACCEPTED   -> ACCEPTED, store externalInvoiceId / reference /
+                      verificationData, acceptedAt
+        SUBMITTED  -> SUBMITTED, poll getStatus later
+        REJECTED   -> REJECTED, lastError; needs human action (no auto retry)
+        RETRYABLE  -> FAILED, attempts+1, nextRetryAt = now + backoff
+  - Backoff: 1m, 5m, 15m, 1h, 3h, 6h, then every 12h; jitter +/-10%.
+    Stop auto-retry after a configurable maximum and alert.
+  - Idempotency: send the same idempotencyKey for every attempt of one
+    invoice (e.g. invoice.id) if the provider supports it, so a retry after a
+    timeout cannot register the invoice twice. Before resubmitting after a
+    TIMEOUT, query getStatus first when the provider allows it.
+  - Stuck SUBMITTING (process crashed mid-call): on startup / each cycle,
+    move SUBMITTING rows older than N minutes back to FAILED (with an event).
+  - Every status change writes an InvoiceEvent (fromStatus, toStatus, message,
+    actorId or null for the worker) - this is the invoice audit history.
+  - Legal check needed: confirm whether issuing receipts while the provider is
+    offline is permitted and for how long, and whether an offline/manual
+    fallback number is required. Expose GET /invoices?status=PENDING|FAILED
+    so staff can see invoices awaiting submission.
+
+-------------------------------------------------------------------------------
+6. CONFIGURATION (add to src/config/env.ts and .env.example)
+-------------------------------------------------------------------------------
+
+  EINVOICE_ENABLED=false
+  EINVOICE_PROVIDER=sandbox          # sandbox | mor (when implemented)
+  EINVOICE_BASE_URL=                 # from official documentation
+  EINVOICE_CLIENT_ID=                # credentials issued by the authority
+  EINVOICE_CLIENT_SECRET=
+  EINVOICE_TIMEOUT_MS=15000
+  EINVOICE_MAX_ATTEMPTS=10
+  EINVOICE_WORKER_INTERVAL_MS=30000
+  # certificate / key paths if the official API requires signing (per docs)
+
+  Secrets live ONLY in environment variables, never in the database or logs
+  (the logger already redacts keys named secret/token/apiKey/clientSecret).
+  Tax rates stay in TaxCategory (configurable); do not hard-code rules.
+
+-------------------------------------------------------------------------------
+7. API ENDPOINTS TO ADD (/api/v1/invoices)
+-------------------------------------------------------------------------------
+
+  GET  /invoices                 list; filters: status, type, branchId, from, to,
+                                 saleId                      (invoices:view)
+  GET  /invoices/:id             detail + submissions + events (invoices:view)
+  GET  /invoices/:id/print       json | text | html          (invoices:view)
+  POST /invoices/:id/submit      submit now                  (invoices:manage)
+  POST /invoices/:id/retry       reset FAILED/REJECTED to PENDING after a
+                                 correction                  (invoices:manage)
+  POST /invoices/:id/sync        refresh status from provider (invoices:manage)
+  GET  /invoices/summary         counts by status (dashboard badge)
+
+  Document all routes with documentRoute() (src/docs/route.ts) like other phases.
+
+-------------------------------------------------------------------------------
+8. TESTS TO WRITE (tests/integration/invoices.test.ts, sandbox provider)
+-------------------------------------------------------------------------------
+
+  - checkout creates exactly one SALE invoice with correct snapshots and
+    totals equal to the sale; works with einvoice disabled (NOT_REQUIRED)
+  - provider down (sandbox timeout): sale still completes; invoice FAILED,
+    nextRetryAt set; worker retry -> ACCEPTED; attempts recorded
+  - REJECTED is not retried automatically; manual retry after correction
+  - same idempotencyKey reused across attempts; no duplicate acceptance
+  - two workers in parallel never submit the same invoice (SKIP LOCKED)
+  - return creates a CREDIT_NOTE linked to the original invoice, totals equal
+    the refund; cancellation behaviour per section 2c
+  - stuck SUBMITTING recovery
+  - permissions: cashier can view/print, cannot submit/retry
+  - secrets never appear in stored payloads or logs
+
+-------------------------------------------------------------------------------
+9. INFORMATION NEEDED FROM THE BUSINESS BEFORE BUILDING THE REAL CONNECTOR
+-------------------------------------------------------------------------------
+
+  [ ] Official MoR e-invoicing technical specification (API, payload, auth)
+  [ ] Sandbox/test environment URL and test credentials
+  [ ] Whether invoices must be digitally signed, and with what certificate
+  [ ] Required invoice fields, numbering rules and QR/verification format
+  [ ] Rules for credit notes, cancellations and offline operation
+  [ ] Business TIN, VAT registration, registered address (business.profile)
+  [ ] Which branches/devices must be registered with the authority
+
+===============================================================================

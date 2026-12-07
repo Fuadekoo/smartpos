@@ -1,0 +1,179 @@
+// -----------------------------------------------------------------------------
+// Catalog: categories, brands, units, tax categories, products & prices
+// -----------------------------------------------------------------------------
+
+enum PriceType {
+  RETAIL
+  WHOLESALE
+  SPECIAL
+  MEMBER
+}
+
+model Category {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @db.VarChar(120)
+  slug        String   @unique @db.VarChar(150)
+  description String?  @db.VarChar(255)
+  parentId    String?  @db.Uuid
+  sortOrder   Int      @default(0)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  parent   Category?  @relation("CategoryTree", fields: [parentId], references: [id], onDelete: Restrict)
+  children Category[] @relation("CategoryTree")
+  products Product[]
+
+  @@index([parentId])
+  @@map("categories")
+}
+
+model Brand {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique @db.VarChar(120)
+  description String?  @db.VarChar(255)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  products Product[]
+
+  @@map("brands")
+}
+
+model Unit {
+  id           String   @id @default(uuid()) @db.Uuid
+  name         String   @unique @db.VarChar(50) // e.g. Kilogram
+  abbreviation String   @unique @db.VarChar(15) // e.g. kg
+  allowDecimal Boolean  @default(false) // true for weighed/measured goods
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  products Product[]
+
+  @@map("units")
+}
+
+/// Tax configuration. Rates are business-configurable; nothing is hard-coded.
+model TaxCategory {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique @db.VarChar(100)
+  code        String   @unique @db.VarChar(30)
+  rate        Decimal  @default(0) @db.Decimal(7, 4)
+  description String?  @db.VarChar(255)
+  isDefault   Boolean  @default(false)
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  products Product[]
+
+  @@map("tax_categories")
+}
+
+model Product {
+  id              String    @id @default(uuid()) @db.Uuid
+  name            String    @db.VarChar(200)
+  sku             String    @unique @db.VarChar(64)
+  barcode         String?   @unique @db.VarChar(64)
+  description     String?
+  categoryId      String    @db.Uuid
+  brandId         String?   @db.Uuid
+  unitId          String    @db.Uuid
+  taxCategoryId   String?   @db.Uuid
+  purchasePrice   Decimal   @default(0) @db.Decimal(14, 4)
+  sellingPrice    Decimal   @db.Decimal(14, 2)
+  wholesalePrice  Decimal?  @db.Decimal(14, 2)
+  wholesaleMinQty Decimal?  @db.Decimal(14, 3)
+  minStockLevel   Decimal   @default(0) @db.Decimal(14, 3)
+  reorderQuantity Decimal?  @db.Decimal(14, 3)
+  imageUrl        String?   @db.VarChar(500)
+  trackExpiry     Boolean   @default(false)
+  trackBatches    Boolean   @default(false)
+  isActive        Boolean   @default(true)
+  createdById     String?   @db.Uuid
+  deletedAt       DateTime?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  category    Category     @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  brand       Brand?       @relation(fields: [brandId], references: [id], onDelete: SetNull)
+  unit        Unit         @relation(fields: [unitId], references: [id], onDelete: Restrict)
+  taxCategory TaxCategory? @relation(fields: [taxCategoryId], references: [id], onDelete: SetNull)
+  createdBy   User?        @relation("ProductCreatedBy", fields: [createdById], references: [id], onDelete: SetNull)
+
+  prices               ProductPrice[]
+  packagings           ProductPackaging[]
+  inventories          Inventory[]
+  stockBatches         StockBatch[]
+  stockMovements       StockMovement[]
+  stockAdjustmentItems StockAdjustmentItem[]
+  stockTransferItems   StockTransferItem[]
+  saleItems            SaleItem[]
+  saleReturnItems      SaleReturnItem[]
+  purchaseItems        PurchaseItem[]
+  goodsReceiptItems    GoodsReceiptItem[]
+  purchaseReturnItems  PurchaseReturnItem[]
+
+  @@index([name])
+  @@index([categoryId])
+  @@index([brandId])
+  @@index([isActive, deletedAt])
+  /// Trigram index for fast ILIKE '%term%' search (pg_trgm, created in migration).
+  @@index([name(ops: raw("gin_trgm_ops"))], type: Gin, map: "products_name_trgm_idx")
+  @@map("products")
+}
+
+/// Additional price lists: tiered/quantity pricing, member prices, branch-specific
+/// prices and time-bound promotions. Product.sellingPrice is the fallback.
+model ProductPrice {
+  id          String    @id @default(uuid()) @db.Uuid
+  productId   String    @db.Uuid
+  branchId    String?   @db.Uuid
+  priceType   PriceType @default(RETAIL)
+  price       Decimal   @db.Decimal(14, 2)
+  minQuantity Decimal   @default(1) @db.Decimal(14, 3)
+  startsAt    DateTime?
+  endsAt      DateTime?
+  isActive    Boolean   @default(true)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  branch  Branch? @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@index([productId, priceType, isActive])
+  @@index([branchId])
+  @@map("product_prices")
+}
+
+/// A way a product is bought or sold in bulk, e.g. "Crate" = 24 bottles or
+/// "Carton" = 12 pieces. Stock is always kept in the product's base unit;
+/// a packaging converts to it with `factor`.
+model ProductPackaging {
+  id                String   @id @default(uuid()) @db.Uuid
+  productId         String   @db.Uuid
+  name              String   @db.VarChar(50) // e.g. Crate, Carton, Pack of 6
+  factor            Decimal  @db.Decimal(14, 3) // base units in one package (> 1)
+  barcode           String?  @unique @db.VarChar(64) // scanning it sells one whole package
+  /// Price of one whole package at the till; null = base price × factor.
+  sellingPrice      Decimal? @db.Decimal(14, 2)
+  /// Usual cost of one package from suppliers (pre-fills purchase orders).
+  purchasePrice     Decimal? @db.Decimal(14, 4)
+  canSell           Boolean  @default(true)
+  canPurchase       Boolean  @default(true)
+  /// Pre-selected on new purchase orders.
+  isDefaultPurchase Boolean  @default(false)
+  sortOrder         Int      @default(0)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  product       Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  purchaseItems PurchaseItem[]
+  saleItems     SaleItem[]
+
+  @@unique([productId, name])
+  @@index([productId])
+  @@map("product_packagings")
+}
