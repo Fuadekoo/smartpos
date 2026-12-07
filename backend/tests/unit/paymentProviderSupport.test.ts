@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { paymentConfigIssues } from '../../src/config/env.js';
+import { paymentConfigIssues, withoutBlankPaymentSettings } from '../../src/config/env.js';
 import { MockProvider, parseMockToken } from '../../src/services/payments/mock.provider.js';
 import {
   GatewayTimeoutError,
@@ -291,5 +291,18 @@ describe('payment configuration (startup validation)', () => {
       }),
     ).toEqual([]);
     expect(paths({ ...base, VA_TARGET_ORIGINS: ['not a url'] })).toEqual(['VA_TARGET_ORIGINS']);
+  });
+});
+
+describe('blank payment settings', () => {
+  it('treats empty payment values as not set, leaving other settings alone', () => {
+    expect(
+      withoutBlankPaymentSettings({
+        VA_SECRET_KEY: '',
+        VA_KEY_ID: '  ',
+        PAYMENT_ENV: 'sandbox',
+        PORT: '',
+      }),
+    ).toEqual({ PAYMENT_ENV: 'sandbox', PORT: '' });
   });
 });

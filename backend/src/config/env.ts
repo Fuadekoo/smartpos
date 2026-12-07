@@ -250,8 +250,20 @@ export type Env = z.infer<typeof envSchema>;
 /** Every supported variable (used to verify .env.example stays complete). */
 export const ENV_KEYS = Object.keys(envSchema.shape);
 
+/**
+ * Payment settings left blank in .env (e.g. `VA_SECRET_KEY=` waiting for the
+ * real value) count as not set, so an unfilled template never blocks startup.
+ */
+export function withoutBlankPaymentSettings(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(source).filter(
+      ([key, value]) => !(/^(VA|PAYMENT)_/.test(key) && (value ?? '').trim() === ''),
+    ),
+  );
+}
+
 function loadEnv(): Env {
-  const parsed = envSchema.safeParse(process.env);
+  const parsed = envSchema.safeParse(withoutBlankPaymentSettings(process.env));
   if (!parsed.success) {
     const details = parsed.error.issues
       .map((issue) => `  - ${issue.path.join('.') || '(root)'}: ${issue.message}`)
