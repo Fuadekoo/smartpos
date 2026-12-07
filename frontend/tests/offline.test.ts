@@ -5,7 +5,7 @@ import { lookupProduct, searchCustomers, searchProducts } from "@/lib/offline/ca
 import { ex, round, toFixed, toPlain } from "@/lib/offline/exact";
 import { applyTenders, buildOfflineSale } from "@/lib/offline/offline-sale";
 import { OfflinePricingError, offlineQuote } from "@/lib/offline/pricing";
-import { retryOfflineSale, syncOfflineSales } from "@/lib/offline/sync";
+import { addApprovalCode, retryOfflineSale, syncOfflineSales } from "@/lib/offline/sync";
 import type { OfflinePack, OfflineProduct, OfflineSale } from "@/lib/offline/types";
 import { useConnectivityStore } from "@/stores/connectivity-store";
 import { reservedStock, useOfflineStore } from "@/stores/offline-store";
@@ -292,6 +292,28 @@ describe("building an offline sale", () => {
     ]);
   });
 
+  it("a card taken on the terminal is held until it has its approval code", () => {
+    const context = ctx([{ productId: "p-cola", quantity: "3" }]);
+    const quote = offlineQuote(pack(), context, { isMember: false });
+    const build = (reference?: string) =>
+      buildOfflineSale({
+        id: "key-card",
+        number: "OFF-MAIN-1208-0002",
+        at: new Date("2026-12-08T10:00:00.000Z"),
+        user: { id: "user-1", fullName: "Abebe Kebede" },
+        context,
+        note: null,
+        tenders: [{ method: "CARD", amount: "6.87", ...(reference ? { reference } : {}) }],
+        quote,
+        pack: pack(),
+        customer: null,
+      });
+    const held = build();
+    expect(held.status).toBe("held");
+    expect(held.request.payments[0]).toMatchObject({ method: "CARD", provider: "card-terminal" });
+    expect(build("APPR-123").status).toBe("pending");
+  });
+
   it("applies non-cash tenders first and cash for the rest", () => {
     const r = applyTenders(1000, [
       { method: "CASH", amount: "5.00" },
@@ -414,6 +436,61 @@ describe("syncing offline sales", () => {
     refuse = false;
     await retryOfflineSale("s1");
     expect(useOfflineStore.getState().sales.find((s) => s.id === "s1")!.status).toBe("synced");
+  });
+});
+
+describe("manual card fallback (offline, card terminal)", () => {
+  const json = (body: unknown, status: number) =>
+    new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+  beforeEach(() => signIn(["pos:sell"]));
+
+  it("never sends a held sale; sends it with the code once entered", async () => {
+    const held: OfflineSale = {
+      id: "h1",
+      number: "OFF-h1",
+      userId: "user-1",
+      branchId: BRANCH,
+      createdAt: "2026-12-08T10:00:00.000Z",
+      request: {
+        ...ctx([{ productId: "p-cola", quantity: "1" }]),
+        payments: [{ method: "CARD", amount: "2.29", provider: "card-terminal" }],
+        note: null,
+      },
+      baseQuantities: { "p-cola": "1" },
+      total: "2.29",
+      change: "0.00",
+      receipt: {
+        payments: [{ method: "CARD", amount: "2.29", tendered: null, reference: null }],
+      } as never,
+      status: "held",
+      attempts: 0,
+      error: null,
+      errorCode: null,
+      lastAttemptAt: null,
+    };
+    useOfflineStore.setState({ sales: [held] });
+    useConnectivityStore.setState({ online: true });
+    const bodies: Array<{ payments: Array<{ reference?: string }> }> = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return json({ success: true, data: { id: "sale-h1", receiptNumber: "RCP-1" } }, 201);
+      }),
+    );
+    expect(await syncOfflineSales()).toMatchObject({ synced: 0 });
+    expect(bodies).toHaveLength(0);
+    // An empty code changes nothing.
+    await addApprovalCode("h1", "  ");
+    expect(useOfflineStore.getState().sales[0]!.status).toBe("held");
+
+    await addApprovalCode("h1", " APPR-77 ");
+    expect(bodies).toHaveLength(1);
+    expect(bodies[0]!.payments[0]).toMatchObject({ method: "CARD", reference: "APPR-77" });
+    const sale = useOfflineStore.getState().sales[0]!;
+    expect(sale).toMatchObject({ status: "synced", saleId: "sale-h1" });
+    expect(sale.receipt.payments[0]!.reference).toBe("APPR-77");
   });
 });
 

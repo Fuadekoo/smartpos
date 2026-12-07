@@ -45,7 +45,11 @@ export interface OfflineCustomer extends CustomerSummary {
   isMember: boolean;
 }
 
-export type OfflineSaleStatus = "pending" | "syncing" | "failed" | "synced";
+/**
+ * held: a card paid on the stand-alone terminal while offline, still without
+ * its approval code. It is not sent until the cashier enters the code.
+ */
+export type OfflineSaleStatus = "held" | "pending" | "syncing" | "failed" | "synced";
 
 /** A sale rung up while offline, waiting to be sent to POST /pos/checkout. */
 export interface OfflineSale {

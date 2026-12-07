@@ -37,10 +37,22 @@ export function applyTenders(totalCents: number, tenders: Tender[]) {
   return { applied, change, outstanding: Math.max(remaining, 0) };
 }
 
+/** Card paid on the shop's own terminal (no gateway): recorded with its approval code. */
+export const MANUAL_CARD_PROVIDER = "card-terminal";
+
+/** A manual card tender that still needs the terminal's approval code. */
+export function needsApprovalCode(tenders: Tender[]): boolean {
+  return tenders.some((t) => t.method === "CARD" && !t.reference?.trim());
+}
+
 export function buildOfflineSale(input: Input): OfflineSale {
   const { quote, pack } = input;
+  // Offline, a card can only be taken on the shop's stand-alone terminal.
+  const tenders = input.tenders.map((t) =>
+    t.method === "CARD" ? { ...t, provider: MANUAL_CARD_PROVIDER } : t,
+  );
   const total = quote.totals.grandTotal;
-  const { applied, change } = applyTenders(toCents(total), input.tenders);
+  const { applied, change } = applyTenders(toCents(total), tenders);
   const stamp = `Offline sale ${input.number}, rung up ${input.at.toISOString()}`;
   const note = (input.note ? `${input.note} · ${stamp}` : stamp).slice(0, NOTE_MAX);
 
@@ -116,12 +128,12 @@ export function buildOfflineSale(input: Input): OfflineSale {
     userId: input.user.id,
     branchId: input.context.branchId,
     createdAt: input.at.toISOString(),
-    request: { ...input.context, payments: input.tenders, note },
+    request: { ...input.context, payments: tenders, note },
     baseQuantities,
     total,
     change: fromCents(change),
     receipt,
-    status: "pending",
+    status: needsApprovalCode(tenders) ? "held" : "pending",
     attempts: 0,
     error: null,
     errorCode: null,

@@ -134,3 +134,24 @@ export async function refreshOfflinePack(branchId: string): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Manual card fallback: adds the card terminal's approval code to a sale that
+ * was held without it, then sends it (if the server can be reached).
+ */
+export function addApprovalCode(id: string, code: string) {
+  const { sales, updateSale } = useOfflineStore.getState();
+  const sale = sales.find((s) => s.id === id);
+  const approval = code.trim();
+  if (!sale || sale.status !== "held" || !approval) return Promise.resolve(null);
+  const withCode = <T extends { method: string; reference?: string | null }>(t: T): T =>
+    t.method === "CARD" && !t.reference?.trim() ? { ...t, reference: approval } : t;
+  updateSale(id, {
+    status: "pending",
+    request: { ...sale.request, payments: sale.request.payments.map(withCode) },
+    receipt: { ...sale.receipt, payments: sale.receipt.payments.map(withCode) },
+    error: null,
+    errorCode: null,
+  });
+  return useConnectivityStore.getState().online ? syncOfflineSales() : Promise.resolve(null);
+}

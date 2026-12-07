@@ -34,9 +34,10 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet";
+import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import { formatDateTime, formatMoney } from "@/lib/format";
-import { retryOfflineSale, syncOfflineSales } from "@/lib/offline/sync";
+import { addApprovalCode, retryOfflineSale, syncOfflineSales } from "@/lib/offline/sync";
 import type { OfflineSale } from "@/lib/offline/types";
 import { cn } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
@@ -56,7 +57,8 @@ export function SyncStatus() {
 
   const mine = useMemo(() => sales.filter((s) => s.userId === userId), [sales, userId]);
   const waiting = mine.filter((s) => s.status === "pending" || s.status === "syncing").length;
-  const failed = mine.filter((s) => s.status === "failed").length;
+  // A held sale (card approval code missing) needs the cashier, like a failed one.
+  const failed = mine.filter((s) => s.status === "failed" || s.status === "held").length;
   const syncing = mine.some((s) => s.status === "syncing");
 
   const label = !online
@@ -111,7 +113,7 @@ export function SyncStatus() {
             <SheetDescription>
               {online
                 ? "Connected to the server. Sales made offline are sent automatically."
-                : "The server can't be reached. You can keep selling for cash and other non-card methods; sales are saved on this device and sent when the connection returns."}
+                : "The server can't be reached. You can keep selling: cards are taken on the card terminal (enter its approval code). Sales are saved on this device and sent when the connection returns."}
             </SheetDescription>
           </SheetHeader>
           <SyncPanel sales={mine} online={online} needsSignIn={online && noToken && waiting > 0} />
@@ -189,7 +191,9 @@ function SyncPanel({
               sale={sale}
               onReceipt={() => setReceipt(sale)}
               actions={
-                sale.status === "failed" ? (
+                sale.status === "held" ? (
+                  <ApprovalCodeForm sale={sale} />
+                ) : sale.status === "failed" ? (
                   <>
                     <Button
                       size="sm"
@@ -300,8 +304,46 @@ function SaleRow({
   );
 }
 
+/** Manual card fallback: the terminal's approval code for a held sale. */
+function ApprovalCodeForm({ sale }: { sale: OfflineSale }) {
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const card = sale.request.payments.find((p) => p.method === "CARD");
+  return (
+    <form
+      className="flex w-full flex-wrap items-center gap-2"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (!code.trim()) return;
+        setBusy(true);
+        await addApprovalCode(sale.id, code);
+        setBusy(false);
+        toast.success(`Approval code saved for ${sale.number}`);
+      }}
+    >
+      <p className="w-full text-xs text-muted-foreground">
+        Card {card ? formatMoney(card.amount) : ""} paid on the card terminal: enter its approval
+        code (on the terminal slip) to send this sale.
+      </p>
+      <Input
+        value={code}
+        onChange={(e) => setCode(e.target.value)}
+        placeholder="Approval code"
+        aria-label={`Approval code for ${sale.number}`}
+        maxLength={100}
+        className="h-8 max-w-44"
+      />
+      <Button size="sm" type="submit" disabled={busy || !code.trim()}>
+        Save code
+      </Button>
+    </form>
+  );
+}
+
 function StatusBadge({ sale }: { sale: OfflineSale }) {
   switch (sale.status) {
+    case "held":
+      return <Badge variant="destructive">Needs card code</Badge>;
     case "synced":
       return <Badge variant="secondary">Synced</Badge>;
     case "failed":

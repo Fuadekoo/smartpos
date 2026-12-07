@@ -101,10 +101,12 @@ describe("Point of sale offline", () => {
     const pay = await screen.findByRole("button", { name: /pay \$ 3\.18/i });
     await waitFor(() => expect(pay).toBeEnabled());
 
-    // Card and customer credit need the server: not offered offline.
+    // Customer credit needs the server; a card is taken on the shop's terminal
+    // (manual fallback, approval code entered now or later).
     await user.click(pay);
     const dialog = await screen.findByRole("dialog", { name: /take payment/i });
-    expect(within(dialog).queryByRole("button", { name: /^card$/i })).not.toBeInTheDocument();
+    expect(within(dialog).getByRole("button", { name: /^card$/i })).toBeInTheDocument();
+    expect(within(dialog).getByText(/card terminal/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/saved on this device/i)).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "$ 10.00" }));
     await user.click(within(dialog).getByRole("button", { name: /save offline sale/i }));

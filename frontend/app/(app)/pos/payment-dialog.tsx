@@ -134,7 +134,9 @@ interface PaymentProps {
 }
 
 /** Methods that need the server at the moment of payment. */
-const ONLINE_ONLY: ReadonlySet<PaymentMethod> = new Set(["CARD", "CUSTOMER_CREDIT"]);
+// Card stays available offline: taken on the shop's stand-alone terminal and
+// recorded with its approval code (now, or later from the sync panel).
+const ONLINE_ONLY: ReadonlySet<PaymentMethod> = new Set(["CUSTOMER_CREDIT"]);
 
 export function PaymentDialog({
   open,
@@ -275,7 +277,7 @@ function PaymentForm({
       {offline && (
         <p className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm text-amber-900 dark:text-amber-200">
           Offline: this sale is saved on this device and sent to the server when the connection
-          returns. Card and customer credit are unavailable until then.
+          returns. Cards are taken on the shop&apos;s card terminal; customer credit is unavailable.
         </p>
       )}
 
@@ -400,6 +402,13 @@ function PaymentForm({
                   </p>
                 </div>
               )}
+              {row.method === "CARD" && !card && offline && (
+                <p className="text-xs text-muted-foreground">
+                  Offline: charge the card on the shop&apos;s card terminal, then type its approval
+                  code. No code yet? Leave it empty and add it later under Sync: the sale waits
+                  until then.
+                </p>
+              )}
               {(REFERENCE_REQUIRED.has(row.method) ||
                 (row.method === "CARD" && !card) ||
                 row.method === "CHEQUE") && (
@@ -410,7 +419,9 @@ function PaymentForm({
                       ? t("pos.payment.txId")
                       : row.method === "CHEQUE"
                         ? t("pos.payment.chequeNo")
-                        : t("pos.payment.reference")
+                        : row.method === "CARD" && offline
+                          ? "Terminal approval code"
+                          : t("pos.payment.reference")
                   }
                   aria-label={t("pos.payment.referenceAria")}
                   maxLength={100}
@@ -473,7 +484,7 @@ function PaymentForm({
         message={
           error ??
           (needsConnection
-            ? "Card and customer credit need a connection. Choose another payment method."
+            ? "Customer credit needs a connection. Choose another payment method."
             : null) ??
           (cardRows > 1 ? "Use one card per sale; pay the rest with another method." : null) ??
           (touched ? check.formError : null)

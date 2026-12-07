@@ -140,3 +140,121 @@ card payments, their history and reversals stay in the database.
   payment stays *Pending*, the cashier is told not to charge again, and the
   reconciliation job asks the gateway. If the money was taken but the sale did
   not complete, it is voided automatically.
+
+---
+
+# Tap to phone: going live
+
+An Android phone running the **SmartPOS Tap** companion app
+([android-pos-companion/](android-pos-companion/)) charges the card on its own
+NFC reader with the Visa Acceptance Devices **Tap to Pay on Android** SDK. The
+till asks for the payment (*Card → Phone tap*). The phone picks it up, the
+customer taps, and the phone reports the result.
+
+## Modes (`TAP_TO_PHONE_MODE`)
+
+| Mode | What it does | Use |
+|------|--------------|-----|
+| `disabled` | No phone tap option on the till. | Default. |
+| `mock` | The phone shows a simulated reader (Approve / Decline / …). No card is read and no money moves. | Testing, training. Refused when `PAYMENT_ENV=production`. |
+| `sdk` | Real taps through the Visa SDK. `PAYMENT_ENV=sandbox` means the SDK's TEST provider; `production` means LIVE. | Pilot, then live. |
+
+## 1. Get the keys (Business Center)
+
+1. **Merchant ID**: `VA_TAP_MERCHANT_ID`. If empty, `VA_MERCHANT_ID` is used.
+2. **Acceptance Devices Secret Key**: `VA_TAP_SECRET_KEY`. Create it under
+   *Payment Configuration → Key Management → Acceptance Devices Secret Key*, or
+   with `POST /kms/v2/keys-sym-pos`. Use the test portal for the sandbox and the
+   production portal for live. **Never commit it, and never put it in the app.**
+
+The server sends the key only to signed-in users with `pos:sell`
+(`GET /payments/device-config`). It is never cached, and each time it is sent,
+an audit entry (`TAP_TO_PHONE_KEY_ISSUED`) records the device id. The phone
+stores the key encrypted with an Android Keystore key. To rotate the key: make
+a new one in the Business Center, update `VA_TAP_SECRET_KEY`, restart the API,
+then sign the phones out and back in.
+
+## 2. Phones
+
+Visa's requirements: Android 12+ (security patch May 2022 or later), NFC, Google
+Play services, a hardware-backed keystore, the **Tap to Pay Ready** app
+(`com.visa.kic.app.kernel`), not rooted, developer options **off**, and
+automatic date and time **on**. The app checks what it can on its *Set up this
+phone* screen and then enrolls the phone with Visa once (`enrollDevice`).
+
+Install the **release** build of the `visa` flavor (see the app's README). The
+Visa SDK ships release builds only, and Play Integrity rejects debuggable apps.
+
+## 3. Switch to live
+
+```env
+PAYMENT_ENV=production
+TAP_TO_PHONE_MODE=sdk
+VA_TAP_MERCHANT_ID=<production merchant id>
+VA_TAP_SECRET_KEY=<production Acceptance Devices secret key>
+```
+
+The API refuses to start with `TAP_TO_PHONE_MODE=sdk` and no key, or with
+`mock` in production. Restart the API, sign each phone out and back in, and
+check that the app's yellow TEST MODE strip is gone.
+
+## 4. One small live tap
+
+Ring up a small sale, choose *Card → Phone tap*, and tap a real card on the
+phone. Check that the till shows the receipt and the sale is *Completed*. In
+**Card payments**, find the payment (phone icon). Find the same transaction in
+the Business Center: search for the transaction id shown as *Gateway id*. Its
+custom identifier is our payment id. Refund it in the Business Center, then
+use **Mark as checked** with the refunded amount.
+
+## 5. Daily check (required)
+
+Phone results come **from the phone**, not from the gateway. The server only
+accepts them from the device and user that claimed the payment, and keeps a full
+history, but a person must compare them with the bank's records:
+
+- **Card payments → Phone taps to check** lists unchecked tap payments.
+- Compare each with the Business Center transaction report (amount, transaction
+  id), then press **Mark as checked**.
+- Payments marked **Needs attention** (`CHECK_GATEWAY`) need action:
+  - an approval that could not complete its sale (cart discarded, amount
+    differs, or the sale was cancelled): **refund it in the Business Center**,
+    then *Mark as checked* with the refunded amount;
+  - a phone that never reported: look the payment up in the Business Center. If
+    it was charged, the phone reports it when it comes back online; otherwise
+    mark it as checked.
+
+## What is not automatic (by design)
+
+- **Voids and refunds of tap payments** are made in the Business Center, not
+  from SmartPOS. The Visa guide describes a refund through the SDK on the phone,
+  but SmartPOS does not drive it yet. Cancelling or returning a tap sale raises
+  the *Needs attention* flag instead.
+- **Never charged twice:** the phone writes each step to storage before taking
+  it. After a crash in the middle of a charge it never starts the reader again.
+  It asks the server, and if the server doesn't know either, it shows
+  *Result unknown: do NOT charge again*.
+- **Timeouts:** an order no phone picks up within `TAP_TO_PHONE_CLAIM_MINUTES`
+  (default 3) expires, and nothing was charged. A claimed order with no result
+  within `TAP_TO_PHONE_RESULT_MINUTES` (default 10) becomes *Failed / check*. A
+  late APPROVED from that phone still completes the sale.
+
+## Gaps in Visa's documentation (to confirm with Visa before live)
+
+- The guide names `mposUi.latestTransaction` but documents none of its fields.
+  The phone therefore sends no last 4 digits, auth code or brand for real taps
+  (TODO in `VisaReaders.kt`).
+- `RESULT_CODE_FAILED` covers "declined, aborted or failed" without saying
+  which. The phone reports it as *Failed* (no money taken).
+- Test cards for Tap to Pay in the TEST environment are not documented. Ask
+  Visa which physical test cards to use.
+
+## Manual card fallback (no connection)
+
+When the till is offline, a card can still be taken on the shop's
+**stand-alone card terminal**. The cashier chooses *Card* and types the
+terminal's approval code. If the code isn't at hand, they leave it empty: the
+offline sale is then **held** (*Needs card code* in the Sync panel) and is not
+sent until the code is entered. It syncs as a CARD tender with provider
+`card-terminal` and the approval code as its reference. Compare these with the
+terminal's settlement report like any manual card payment.

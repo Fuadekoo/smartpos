@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Needed for Default UI (Visa Tap to Pay SDK). -->
+    <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+    <uses-permission android:name="android.permission.NFC" />
+    <uses-feature android:name="android.hardware.nfc" android:required="false" />
+
+    <!-- Compatibility check: is Visa's "Tap to Pay Ready" app installed? -->
+    <queries>
+        <package android:name="com.visa.kic.app.kernel" />
+    </queries>
+
+    <!-- allowBackup=false: required by Visa (and keeps tokens off backups). -->
+    <application
+        android:name=".TapApp"
+        android:allowBackup="false"
+        android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:largeHeap="true"
+        android:label="@string/app_name"
+        android:theme="@style/Theme.SmartPosTap"
+        android:usesCleartextTraffic="${cleartext}"
+        tools:replace="android:allowBackup,android:theme">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait"
+            tools:ignore="DiscouragedApi">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Simulated card reader (mock mode). -->
+        <activity
+            android:name=".reader.MockTapActivity"
+            android:exported="false"
+            android:screenOrientation="portrait"
+            tools:ignore="DiscouragedApi" />
+    </application>
+</manifest>
