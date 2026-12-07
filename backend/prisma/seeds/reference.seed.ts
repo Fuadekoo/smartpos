@@ -67,7 +67,7 @@ const GLOBAL_SETTINGS: Array<{ key: string; value: unknown; description: string 
   },
   {
     key: 'currency',
-    value: { code: 'ETB', symbol: 'Br', decimals: 2 },
+    value: { code: 'USD', symbol: '$', decimals: 2 },
     description: 'Operating currency',
   },
   {

@@ -66,12 +66,12 @@ const SETTINGS = {
     branchOverride: false,
     schema: z
       .object({
-        code: z.string().length(3).toUpperCase().default('ETB'),
-        symbol: z.string().min(1).max(5).default('Br'),
+        code: z.string().length(3).toUpperCase().default('USD'),
+        symbol: z.string().min(1).max(5).default('$'),
         decimals: z.number().int().min(0).max(3).default(2),
       })
       .strict(),
-    fallback: { code: 'ETB', symbol: 'Br', decimals: 2 },
+    fallback: { code: 'USD', symbol: '$', decimals: 2 },
   },
   'tax.pricesIncludeTax': {
     description: 'Whether product selling prices already include tax',

@@ -113,7 +113,7 @@ export const SETTING_SECTIONS: SettingSection[] = [
         key: "currency",
         prop: "code",
         label: "Currency code",
-        description: "ISO code, e.g. ETB.",
+        description: "ISO code, e.g. USD.",
         type: "text",
         max: 3,
         required: true,

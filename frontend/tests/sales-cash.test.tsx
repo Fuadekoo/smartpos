@@ -218,7 +218,7 @@ describe("Sale detail", () => {
     const dialog = await screen.findByRole("dialog", { name: /return items/i });
     expect(within(dialog).getByText("Supervisor approval")).toBeInTheDocument();
     await user.type(within(dialog).getByLabelText(/quantity of teff flour/i), "1");
-    expect(within(dialog).getByText("Br 120.00")).toBeInTheDocument(); // estimate
+    expect(within(dialog).getByText("$ 120.00")).toBeInTheDocument(); // estimate
     await user.type(within(dialog).getByLabelText("Reason"), "Bag was torn");
     await user.click(within(dialog).getByRole("button", { name: /record return/i }));
     expect(await within(dialog).findByText(/supervisor's sign-in details/i)).toBeInTheDocument();
@@ -263,7 +263,7 @@ describe("Closing a shift", () => {
 
     await user.type(screen.getByLabelText(/cash counted/i), "1200");
     expect(screen.getByText("Short")).toBeInTheDocument();
-    expect(screen.getByText("Br -50.00")).toBeInTheDocument();
+    expect(screen.getByText("$ -50.00")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /close shift/i }));
     expect(await screen.findByText(/explain why the drawer/i)).toBeInTheDocument();
     expect(calls).toHaveLength(0);

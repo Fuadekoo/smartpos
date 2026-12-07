@@ -22,9 +22,9 @@ import {
 
 describe("money and number formatting", () => {
   it("formats decimal strings without float noise", () => {
-    expect(formatMoney("1250.5")).toBe("Br 1,250.50");
-    expect(formatMoney("0.1")).toBe("Br 0.10");
-    expect(formatMoney("-45.00")).toBe("Br -45.00");
+    expect(formatMoney("1250.5")).toBe("$ 1,250.50");
+    expect(formatMoney("0.1")).toBe("$ 0.10");
+    expect(formatMoney("-45.00")).toBe("$ -45.00");
     expect(formatMoney("12", { symbol: false })).toBe("12.00");
   });
 
@@ -36,7 +36,7 @@ describe("money and number formatting", () => {
   });
 
   it("formats compact, quantity and percent values", () => {
-    expect(formatMoneyCompact(12500)).toBe("Br 12.5K");
+    expect(formatMoneyCompact(12500)).toBe("$ 12.5K");
     expect(formatQuantity("2.500")).toBe("2.5");
     expect(formatQuantity("1.234")).toBe("1.234");
     expect(formatPercent("33.333")).toBe("33.3%");

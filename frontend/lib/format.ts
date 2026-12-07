@@ -5,8 +5,8 @@
 
 /** Business currency and time zone (match the backend's `currency` setting and BUSINESS_TIMEZONE). */
 export const CURRENCY = {
-  code: process.env.NEXT_PUBLIC_CURRENCY_CODE || "ETB",
-  symbol: process.env.NEXT_PUBLIC_CURRENCY_SYMBOL || "Br",
+  code: process.env.NEXT_PUBLIC_CURRENCY_CODE || "USD",
+  symbol: process.env.NEXT_PUBLIC_CURRENCY_SYMBOL || "$",
 };
 export const BUSINESS_TIMEZONE = process.env.NEXT_PUBLIC_BUSINESS_TIMEZONE || "Africa/Addis_Ababa";
 const LOCALE = "en-US";
@@ -30,7 +30,7 @@ const compactFormat = new Intl.NumberFormat(LOCALE, {
 const integerFormat = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 0 });
 const quantityFormat = new Intl.NumberFormat(LOCALE, { maximumFractionDigits: 3 });
 
-/** "Br 1,250.50"; "—" when the value is missing (for example hidden financial figures). */
+/** "$ 1,250.50"; "—" when the value is missing (for example hidden financial figures). */
 export function formatMoney(value: Numeric, { symbol = true } = {}): string {
   const n = toNumber(value);
   if (n === null) return "—";
@@ -39,7 +39,7 @@ export function formatMoney(value: Numeric, { symbol = true } = {}): string {
   return symbol ? `${CURRENCY.symbol} ${signed}` : signed;
 }
 
-/** "Br 12.5K" for axis ticks and tight spaces. */
+/** "$ 12.5K" for axis ticks and tight spaces. */
 export function formatMoneyCompact(value: Numeric): string {
   const n = toNumber(value);
   return n === null ? "—" : `${CURRENCY.symbol} ${compactFormat.format(n)}`;

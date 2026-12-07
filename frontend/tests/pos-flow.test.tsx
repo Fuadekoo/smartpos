@@ -68,7 +68,7 @@ const receipt: Receipt = {
   branch: { code: "MAIN", name: "Main Branch" },
   header: null,
   footer: "Thank you!",
-  currency: "ETB",
+  currency: "USD",
   receiptNumber: "RCP-MAIN-2026-000101",
   invoiceNumber: null,
   status: "COMPLETED",
@@ -193,7 +193,7 @@ describe("Point of sale", () => {
     );
 
     // Total comes from the server quote.
-    const pay = await screen.findByRole("button", { name: /pay br 130\.00/i });
+    const pay = await screen.findByRole("button", { name: /pay \$ 130\.00/i });
     await waitFor(() => expect(pay).toBeEnabled());
     const quote = calls.filter((c) => c.path === "/pos/quote").at(-1)!;
     expect(quote.body).toMatchObject({
@@ -206,14 +206,14 @@ describe("Point of sale", () => {
     // Pay 200 cash with a quick-amount button.
     await user.click(pay);
     const dialog = await screen.findByRole("dialog", { name: /take payment/i });
-    await user.click(within(dialog).getByRole("button", { name: "Br 200.00" }));
-    expect(within(dialog).getByText("Br 70.00")).toBeInTheDocument(); // change
+    await user.click(within(dialog).getByRole("button", { name: "$ 200.00" }));
+    expect(within(dialog).getByText("$ 70.00")).toBeInTheDocument(); // change
     await user.click(within(dialog).getByRole("button", { name: /complete sale/i }));
 
     // Receipt with change due; checkout was sent with an idempotency key.
     const receiptDialog = await screen.findByRole("dialog", { name: /sale complete/i });
     expect(within(receiptDialog).getByText("RCP-MAIN-2026-000101")).toBeInTheDocument();
-    expect(within(receiptDialog).getAllByText("Br 70.00").length).toBeGreaterThan(0);
+    expect(within(receiptDialog).getAllByText("$ 70.00").length).toBeGreaterThan(0);
     const checkout = calls.find((c) => c.path === "/pos/checkout")!;
     expect(checkout.headers["Idempotency-Key"]).toMatch(/[0-9a-f-]{36}/);
     expect(checkout.body).toMatchObject({ payments: [{ method: "CASH", amount: "200.00" }] });

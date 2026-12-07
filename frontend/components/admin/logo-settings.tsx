@@ -222,7 +222,7 @@ export function LogoSettings({ canManage }: { canManage: boolean }) {
               <p className="tracking-widest text-neutral-400">- - - - - - - - -</p>
               <p className="flex justify-between">
                 <span>TOTAL</span>
-                <span>Br 120.00</span>
+                <span>$ 120.00</span>
               </p>
             </div>
             <p className="text-xs text-muted-foreground">

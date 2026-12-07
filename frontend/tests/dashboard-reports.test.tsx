@@ -29,14 +29,14 @@ describe("Dashboard", () => {
     const { calls } = mockApi(dashboardRoutes);
     renderWithProviders(<DashboardView />);
 
-    expect(await screen.findByText("Br 13,243.91")).toBeInTheDocument(); // net revenue today
+    expect(await screen.findByText("$ 13,243.91")).toBeInTheDocument(); // net revenue today
     expect(screen.getByText("Gross profit today")).toBeInTheDocument();
     expect(screen.getByText("1 out of stock · 3 low")).toBeInTheDocument();
     expect(await screen.findByText("Teff Flour 1kg")).toBeInTheDocument();
     expect(screen.getByText("Mobile money")).toBeInTheDocument();
     expect(screen.getByText("INV-MAIN-2026-000042")).toBeInTheDocument();
     expect(screen.getByText("Walk-in")).toBeInTheDocument();
-    expect(screen.getByText("Br 4,500.00")).toBeInTheDocument(); // receivables
+    expect(screen.getByText("$ 4,500.00")).toBeInTheDocument(); // receivables
     expect(screen.getByRole("link", { name: /open pos/i })).toHaveAttribute("href", "/pos");
 
     // Scoped to the user's branch.
@@ -68,7 +68,7 @@ describe("Dashboard", () => {
     signIn(["dashboard:view"]);
     const { calls } = mockApi(dashboardRoutes);
     renderWithProviders(<DashboardView />);
-    await screen.findByText("Br 13,243.91");
+    await screen.findByText("$ 13,243.91");
 
     await userEvent.click(screen.getByRole("radio", { name: "7 days" }));
     await screen.findByText("Net received, last 7 days");
@@ -99,7 +99,7 @@ describe("Reports", () => {
     });
     renderReports();
 
-    expect(await screen.findByText("Br 261,913.04")).toBeInTheDocument();
+    expect(await screen.findByText("$ 261,913.04")).toBeInTheDocument();
     expect(screen.getByText("Margin 23.3%")).toBeInTheDocument();
     expect(calls.some((c) => c.includes("from=2026-11-01") && c.includes("to=2026-11-20"))).toBe(
       true,
@@ -118,8 +118,8 @@ describe("Reports", () => {
 
     const statement = await screen.findByRole("table", { name: "Profit and loss statement" });
     expect(within(statement).getByText("Rent")).toBeInTheDocument();
-    expect(within(statement).getByText("(Br 200,913.04)")).toBeInTheDocument(); // COGS as a deduction
-    expect(within(statement).getByText("Br 42,600.00")).toBeInTheDocument();
+    expect(within(statement).getByText("($ 200,913.04)")).toBeInTheDocument(); // COGS as a deduction
+    expect(within(statement).getByText("$ 42,600.00")).toBeInTheDocument();
   });
 
   it("falls back to the overview when a non-financial user opens the P&L link", async () => {
@@ -146,7 +146,7 @@ describe("Reports", () => {
 
     expect(await screen.findByText("Teff Flour 1kg")).toBeInTheDocument();
     const table = screen.getByRole("table", { name: "Sales by product" });
-    expect(within(table).getByText("Br 2,921.74")).toBeInTheDocument();
+    expect(within(table).getByText("$ 2,921.74")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /export csv/i })).toBeInTheDocument();
   });
 });

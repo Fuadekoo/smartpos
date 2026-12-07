@@ -103,7 +103,7 @@ describe.skipIf(!enabled)('card payments (mock gateway)', () => {
       provider: 'mock',
       environment: 'sandbox',
       testMode: true,
-      currency: 'ETB',
+      currency: 'USD',
     });
     const ctx = await request(app)
       .post(api('/card-payments/capture-context'))
