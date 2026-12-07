@@ -43,6 +43,7 @@ import { canSeeCost } from './product.service.js';
 import { settingsService } from './settings.service.js';
 import { stockLedger, type MovementRequest } from './stockLedger.service.js';
 import { supervisorAuthService } from './supervisorAuth.service.js';
+import { cardPaymentService } from './cardPayment.service.js';
 
 const name = (p: { id: string; firstName: string; lastName: string } | null) =>
   p ? { id: p.id, name: `${p.firstName} ${p.lastName}` } : null;
@@ -479,6 +480,8 @@ export const saleReturnService = {
       });
       return created.id;
     }, SALE_TX);
+    // A card refund is sent to the gateway for card-paid sales.
+    if (input.refundMethod === 'CARD') await cardPaymentService.syncSaleReversals(input.saleId);
     return saleReturnService.getById(returnId, actor);
   },
 

@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { auditLogRouter, settingsRouter } from './admin.routes.js';
 import { authRouter } from './auth.routes.js';
 import { branchRouter } from './branch.routes.js';
+import { cardPaymentRouter } from './cardPayment.routes.js';
 import { cashRegisterRouter, cashShiftRouter } from './cashRegister.routes.js';
 import { brandRouter, taxCategoryRouter, unitRouter } from './catalog.routes.js';
 import { categoryRouter } from './category.routes.js';
@@ -50,6 +51,7 @@ export const routeMounts: ReadonlyArray<readonly [path: string, router: Router]>
   ['/sales', saleRouter],
   ['/sale-returns', saleReturnRouter],
   ['/payments', paymentRouter],
+  ['/card-payments', cardPaymentRouter],
   ['/suppliers', supplierRouter],
   ['/purchases', purchaseRouter],
   ['/customers', customerRouter],

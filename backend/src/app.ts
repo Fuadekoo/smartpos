@@ -53,6 +53,12 @@ export function createApp(): Express {
   app.use(requestId);
   app.use(helmet());
   app.use(cors(buildCorsOptions()));
+  // Gateway webhooks are verified against the exact bytes received, so they
+  // keep a raw body (the JSON parser below then skips them).
+  app.use(
+    `${env.API_PREFIX}/card-payments/webhooks`,
+    express.raw({ type: () => true, limit: '256kb' }),
+  );
   app.use(express.json({ limit: env.JSON_BODY_LIMIT }));
   app.use(express.urlencoded({ extended: true, limit: env.JSON_BODY_LIMIT }));
   app.use(cookieParser());

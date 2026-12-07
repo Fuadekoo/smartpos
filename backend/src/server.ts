@@ -2,7 +2,9 @@ import type { Server } from 'node:http';
 import { createApp } from './app.js';
 import { env, isProduction, sampleDataEnabled } from './config/env.js';
 import { logger } from './config/logger.js';
+import { startCardPaymentReconciliationJob } from './jobs/cardPaymentReconciliation.job.js';
 import { startMaintenanceJob } from './jobs/maintenance.job.js';
+import { cardPaymentService } from './services/cardPayment.service.js';
 import { realtime } from './services/realtime.service.js';
 import { getShutdownHooks } from './utils/lifecycle.js';
 
@@ -15,6 +17,10 @@ function start(): Server {
       url: `http://localhost:${env.PORT}${env.API_PREFIX}`,
       docs: env.SWAGGER_ENABLED ? `http://localhost:${env.PORT}/api/docs` : 'disabled',
       environment: env.NODE_ENV,
+      cardPayments:
+        env.PAYMENT_PROVIDER === 'disabled'
+          ? 'disabled'
+          : `${env.PAYMENT_PROVIDER} (${env.PAYMENT_ENV})`,
     });
     if (isProduction && sampleDataEnabled) {
       logger.warn(
@@ -42,6 +48,14 @@ function start(): Server {
 const server = start();
 realtime.attach(server);
 startMaintenanceJob();
+startCardPaymentReconciliationJob();
+// Sandbox and production card data must never share a database.
+cardPaymentService.assertDatabaseEnvironment().catch((error: unknown) => {
+  logger.error('Card payment environment check failed', {
+    error: error instanceof Error ? error.message : error,
+  });
+  void shutdown('paymentEnvironmentMismatch', 1);
+});
 let shuttingDown = false;
 
 async function shutdown(signal: string, exitCode = 0): Promise<void> {

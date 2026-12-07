@@ -526,7 +526,7 @@ interface CompleteSaleInput {
     discount: DiscountInput | null;
   }>;
   orderDiscount: DiscountInput | null;
-  payments: TenderInputBody[];
+  payments: Array<TenderInputBody & { cardPaymentId?: string | null }>;
   note: string | null | undefined;
   idempotencyKey: string | null;
 }
@@ -630,6 +630,7 @@ async function completeSale(
         changeAmount: tender.change,
         reference: tender.reference,
         provider: tender.provider,
+        cardPaymentId: tender.cardPaymentId,
         receivedById: actor.id,
         cashShiftId: shift?.id ?? null,
       },
@@ -1157,7 +1158,30 @@ export const posService = {
   async discard(id: string, actor: AuthUser, ctx: RequestContext) {
     await withTransaction(async (tx) => {
       const cart = await lockCart(tx, id, actor);
-      await saleRepository.delete(id, tx);
+      // Card attempts keep their audit trail: such a cart is cancelled, not deleted.
+      const cardAttempts = await tx.cardPayment.groupBy({
+        by: ['status'],
+        where: { saleId: id },
+        _count: true,
+      });
+      if (
+        cardAttempts.some((a) => ['PENDING', 'APPROVED', 'PARTIALLY_REFUNDED'].includes(a.status))
+      ) {
+        throw new AppError(
+          409,
+          'CARD_PAYMENT_IN_PROGRESS',
+          'A card payment for this cart is in progress or approved',
+        );
+      }
+      if (cardAttempts.length > 0) {
+        await saleRepository.update(
+          id,
+          { status: 'CANCELLED', cancelledAt: new Date(), cancelReason: 'Cart discarded' },
+          tx,
+        );
+      } else {
+        await saleRepository.delete(id, tx);
+      }
       await auditService.record(tx, ctx, {
         action: AUDIT_ACTIONS.CART_DISCARDED,
         entityType: 'Sale',
@@ -1167,9 +1191,31 @@ export const posService = {
     }, SALE_TX);
   },
 
+  /**
+   * Locks and re-prices an open cart inside `tx` (before charging a card for
+   * it). The lock stops two card payments starting for the same cart at once.
+   */
+  async lockAndPriceCart(tx: TxClient, id: string, actor: AuthUser) {
+    const cart = await lockCart(tx, id, actor);
+    await recalculateCart(tx, id);
+    const sale = await tx.sale.findUniqueOrThrow({
+      where: { id },
+      select: { grandTotal: true, cashierId: true, _count: { select: { items: true } } },
+    });
+    return {
+      branchId: cart.branchId,
+      cashierId: sale.cashierId,
+      grandTotal: sale.grandTotal,
+      itemCount: sale._count.items,
+    };
+  },
+
   async checkoutCart(
     id: string,
-    input: { payments: TenderInputBody[]; note?: string | null | undefined },
+    input: {
+      payments: Array<TenderInputBody & { cardPaymentId?: string | null }>;
+      note?: string | null | undefined;
+    },
     idempotencyKey: string | null,
     actor: AuthUser,
     ctx: RequestContext,

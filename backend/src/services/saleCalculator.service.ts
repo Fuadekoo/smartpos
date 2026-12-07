@@ -172,6 +172,8 @@ export interface TenderInput {
   amount: DecimalInput;
   reference?: string | null | undefined;
   provider?: string | null | undefined;
+  /** Internal only: the gateway card payment this CARD tender settles. */
+  cardPaymentId?: string | null | undefined;
 }
 
 export interface AppliedTender {
@@ -181,6 +183,7 @@ export interface AppliedTender {
   change: Decimal;
   reference: string | null;
   provider: string | null;
+  cardPaymentId: string | null;
 }
 
 export interface PaymentAllocation {
@@ -225,6 +228,7 @@ export function allocatePayments(total: Decimal, tenders: TenderInput[]): Paymen
     const base = {
       reference: tender.reference?.trim() || null,
       provider: tender.provider?.trim() || null,
+      cardPaymentId: tender.cardPaymentId ?? null,
     };
     if (tender.method === 'CASH') {
       const use = minDecimal(amount, remaining);

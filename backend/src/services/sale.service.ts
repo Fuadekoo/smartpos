@@ -12,6 +12,7 @@ import type { ListPaymentsQuery, ListSalesQuery } from '../validators/pos.valida
 import { AUDIT_ACTIONS, auditService } from './audit.service.js';
 import { cashDrawerService } from './cashDrawer.service.js';
 import { customerAccountService } from './customerAccount.service.js';
+import { cardPaymentService } from './cardPayment.service.js';
 import { SALE_TX, toSaleDto, toSaleSummaryDto } from './pos.service.js';
 import { canSeeCost } from './product.service.js';
 import { buildReceipt, renderReceiptHtml, renderReceiptText } from './receipt.service.js';
@@ -244,6 +245,8 @@ export const saleService = {
         },
       });
     }, SALE_TX);
+    // Card paid through the gateway: void (or refund) it there too.
+    await cardPaymentService.syncSaleReversals(id);
     return saleService.getById(id, actor);
   },
 
