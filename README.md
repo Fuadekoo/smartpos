@@ -46,6 +46,26 @@ The seed creates one demo user per role (`admin`, `manager`, `cashier`, `invento
 
 The frontend is a static site: `npm run build` produces plain HTML, CSS and JavaScript in `frontend/out/`, so production runs no Node.js server for it. In production, nginx serves those files and forwards `/api/` to the API. In development, `next dev` forwards it instead. Either way the browser sees one origin, so the API's secure, httpOnly refresh cookie works without cross-site setup. The API calculates every price and total and enforces every permission; the frontend never decides either.
 
+## Card payments (Visa Acceptance Solutions)
+
+Card payments are off by default: `PAYMENT_PROVIDER=disabled`, so CARD is recorded manually with a reference, as before. To turn them on:
+
+- **Offline demo (no account needed):** in `backend/.env` set `PAYMENT_PROVIDER=mock` and `PAYMENT_ENV=sandbox`. The pay dialog's card step then lets you pick an outcome: approved, declined, insufficient funds or timeout.
+- **Visa Acceptance sandbox:** copy the payment lines from [`backend/.env.sandbox.example`](backend/.env.sandbox.example) and fill in your sandbox merchant id and REST shared-secret key. Use a separate database.
+- **Production:** see [GO_LIVE.md](GO_LIVE.md). It changes environment variables only.
+
+How it works:
+
+1. The cashier chooses **Card** in the pay dialog and presses **Pay by card**.
+2. The card is typed into the gateway's secure fields (Microform v2), and only a one-time token reaches the API.
+3. The API saves a `PENDING` payment with an idempotency key and charges the card once.
+4. On approval, the API completes the sale through the normal checkout: same stock, receipt, cash-shift and report effects, with a `CARD` tender linked to the card payment.
+5. The screen polls until the result is final. On a decline the cashier can retry with another card or another method.
+
+Cancelling a sale voids the card charge, and a return with refund method **Card** refunds it. A reconciliation job rechecks payments whose result was unknown (timeouts) and gives back any charge whose sale never completed. A signed webhook endpoint speeds this up.
+
+While `PAYMENT_ENV=sandbox`, a yellow **TEST MODE** banner is shown, and **Card payments → Test cards** lists the official sandbox cards. Code lives in `backend/src/services/payments/` (providers), `backend/src/services/cardPayment.service.ts` (flow) and `frontend/components/payments/`.
+
 ## Deployment
 
 - **API:** Docker. `backend/docker-compose.yml` runs PostgreSQL, the migrations and seed, and the API. See the [backend README](backend/README.md#deployment).
@@ -62,4 +82,5 @@ The frontend is a static site: `npm run build` produces plain HTML, CSS and Java
 
 - [Backend README](backend/README.md): API overview, business rules, configuration, deployment (Docker) and operations
 - [Frontend README](frontend/README.md): architecture, authentication flow and configuration
+- [GO_LIVE.md](GO_LIVE.md): moving card payments from the sandbox to production
 - [E-invoicing plan](backend/docs/PHASE-10-E-INVOICING.txt): deferred feature, design and integration notes
