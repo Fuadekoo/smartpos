@@ -98,6 +98,43 @@ export function paymentConfigIssues(env: {
   return issues;
 }
 
+/**
+ * Tap to phone (Android companion app) settings. The Visa SDK runs on the
+ * phone and needs the merchant ID and an "Acceptance Devices Secret Key"
+ * there; the backend keeps them and hands them only to signed-in devices.
+ */
+export function tapToPhoneConfigIssues(env: {
+  TAP_TO_PHONE_MODE: 'disabled' | 'mock' | 'sdk';
+  PAYMENT_ENV: 'sandbox' | 'production';
+  VA_MERCHANT_ID?: string | undefined;
+  VA_TAP_MERCHANT_ID?: string | undefined;
+  VA_TAP_SECRET_KEY?: string | undefined;
+}): Array<{ path: string; message: string }> {
+  const issues: Array<{ path: string; message: string }> = [];
+  if (env.TAP_TO_PHONE_MODE === 'mock' && env.PAYMENT_ENV === 'production') {
+    issues.push({
+      path: 'TAP_TO_PHONE_MODE',
+      message:
+        'The simulated tap-to-phone mode is for sandbox only; use sdk with PAYMENT_ENV=production',
+    });
+  }
+  if (env.TAP_TO_PHONE_MODE !== 'sdk') return issues;
+  if (!env.VA_TAP_MERCHANT_ID && !env.VA_MERCHANT_ID) {
+    issues.push({
+      path: 'VA_TAP_MERCHANT_ID',
+      message: 'VA_TAP_MERCHANT_ID (or VA_MERCHANT_ID) is required when TAP_TO_PHONE_MODE=sdk',
+    });
+  }
+  if (!env.VA_TAP_SECRET_KEY) {
+    issues.push({
+      path: 'VA_TAP_SECRET_KEY',
+      message:
+        'VA_TAP_SECRET_KEY (an "Acceptance Devices Secret Key" from the Business Center) is required when TAP_TO_PHONE_MODE=sdk',
+    });
+  }
+  return issues;
+}
+
 const envSchema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
@@ -211,6 +248,18 @@ const envSchema = z
       .optional(),
     VA_BILL_TO_EMAIL: z.email().optional(),
 
+    // Tap to phone (Android companion app): disabled | mock (simulated, sandbox
+    // only) | sdk (Visa Tap to Pay on Android SDK on the phone).
+    TAP_TO_PHONE_MODE: z.enum(['disabled', 'mock', 'sdk']).default('disabled'),
+    // Merchant ID the phone uses (defaults to VA_MERCHANT_ID).
+    VA_TAP_MERCHANT_ID: z.string().min(1).optional(),
+    // "Acceptance Devices Secret Key" for that merchant ID. Never logged, never sent to the browser.
+    VA_TAP_SECRET_KEY: z.string().min(1).optional(),
+    // How long a phone's claim on a payment keeps other phones away (minutes).
+    TAP_TO_PHONE_CLAIM_MINUTES: z.coerce.number().int().min(1).max(60).default(3),
+    // A tap payment with no result after this long is flagged for a manual check (minutes).
+    TAP_TO_PHONE_RESULT_MINUTES: z.coerce.number().int().min(2).max(1440).default(10),
+
     // Seed: demo users + sample catalog. When on, the login page also lists the
     // demo accounts for one-click sign-in. Defaults to on, except in production.
     SEED_SAMPLE_DATA: booleanString.optional(),
@@ -218,7 +267,7 @@ const envSchema = z
     SEED_PASSWORD: z.string().min(1).optional(),
   })
   .superRefine((env, ctx) => {
-    for (const issue of paymentConfigIssues(env)) {
+    for (const issue of [...paymentConfigIssues(env), ...tapToPhoneConfigIssues(env)]) {
       ctx.addIssue({ code: 'custom', path: [issue.path], message: issue.message });
     }
     if (env.NODE_ENV !== 'production') return;
@@ -257,7 +306,7 @@ export const ENV_KEYS = Object.keys(envSchema.shape);
 export function withoutBlankPaymentSettings(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(
     Object.entries(source).filter(
-      ([key, value]) => !(/^(VA|PAYMENT)_/.test(key) && (value ?? '').trim() === ''),
+      ([key, value]) => !(/^(VA|PAYMENT|TAP_TO_PHONE)_/.test(key) && (value ?? '').trim() === ''),
     ),
   );
 }

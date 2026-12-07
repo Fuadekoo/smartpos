@@ -14,7 +14,7 @@ import type {
 type IdParams = { params: typeof idParamSchema };
 
 /** Required: every card payment attempt carries a client-generated key. */
-function requiredIdempotencyKey(req: Pick<Request, 'get'>): string {
+export function requiredIdempotencyKey(req: Pick<Request, 'get'>): string {
   const key = req.get('Idempotency-Key');
   if (!key || !/^[A-Za-z0-9._:-]{8,100}$/.test(key)) {
     throw AppError.badRequest(

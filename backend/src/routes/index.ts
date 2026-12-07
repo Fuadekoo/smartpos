@@ -16,6 +16,7 @@ import { productRouter } from './product.routes.js';
 import { purchaseRouter, supplierRouter } from './purchase.routes.js';
 import { dashboardRouter, reportRouter } from './report.routes.js';
 import { roleRouter } from './role.routes.js';
+import { orderRouter, tapPaymentRouter } from './tapToPhone.routes.js';
 import { uploadRouter } from './upload.routes.js';
 import { userRouter } from './user.routes.js';
 
@@ -50,6 +51,9 @@ export const routeMounts: ReadonlyArray<readonly [path: string, router: Router]>
   ['/pos', posRouter],
   ['/sales', saleRouter],
   ['/sale-returns', saleReturnRouter],
+  ['/orders', orderRouter],
+  // Tap to phone first: its routes only match its own paths and fall through otherwise.
+  ['/payments', tapPaymentRouter],
   ['/payments', paymentRouter],
   ['/card-payments', cardPaymentRouter],
   ['/suppliers', supplierRouter],

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { paginationQuerySchema } from '../utils/pagination.js';
-import { moneySchema, uuidSchema } from './common.validator.js';
+import { booleanQuery, moneySchema, uuidSchema } from './common.validator.js';
 import { tenderSchema } from './pos.validator.js';
 
 export const CARD_PAYMENT_STATUS = [
@@ -8,6 +8,7 @@ export const CARD_PAYMENT_STATUS = [
   'APPROVED',
   'DECLINED',
   'FAILED',
+  'CANCELLED',
   'VOIDED',
   'PARTIALLY_REFUNDED',
   'REFUNDED',
@@ -40,6 +41,10 @@ export const listCardPaymentsQuerySchema = paginationQuerySchema.extend({
   branchId: uuidSchema.optional(),
   saleId: uuidSchema.optional(),
   status: z.enum(CARD_PAYMENT_STATUS).optional(),
+  provider: z.string().trim().max(30).optional().openapi({ example: 'tap-to-phone' }),
+  verified: booleanQuery
+    .optional()
+    .openapi({ description: 'Tap to phone: checked against the Business Center or not' }),
 });
 
 export const reversalSchema = z
@@ -57,6 +62,7 @@ export const cardPaymentResponseSchema = z
       'processing',
       'paid',
       'declined',
+      'cancelled',
       'failed',
       'voided',
       'refunded',

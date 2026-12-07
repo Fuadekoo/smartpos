@@ -10,12 +10,12 @@
 import { env } from '../config/env.js';
 import { logger } from '../config/logger.js';
 import { cardPaymentService } from '../services/cardPayment.service.js';
-import { paymentsEnabled } from '../services/payments/providerFactory.js';
+import { paymentsEnabled, tapToPhoneEnabled } from '../services/payments/providerFactory.js';
 import { onShutdown } from '../utils/lifecycle.js';
 
 export function startCardPaymentReconciliationJob(): void {
   const minutes = env.PAYMENT_RECONCILE_INTERVAL_MINUTES;
-  if (!paymentsEnabled() || minutes <= 0) return;
+  if ((!paymentsEnabled() && !tapToPhoneEnabled()) || minutes <= 0) return;
   let running = false;
   const tick = async () => {
     if (running) return;

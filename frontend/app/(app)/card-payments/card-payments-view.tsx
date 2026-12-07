@@ -1,7 +1,7 @@
 "use client";
 
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Undo2, XCircle } from "lucide-react";
+import { CheckCheck, Smartphone, Undo2, XCircle } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import { DataPagination } from "@/components/data/data-pagination";
@@ -14,7 +14,8 @@ import { useCardConfig } from "@/components/payments/use-card-config";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
-import { Field, FieldLabel } from "@/components/ui/field";
+import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
 import {
   Sheet,
   SheetContent,
@@ -32,6 +33,7 @@ import {
   type CardPayment,
   type CardPaymentStatus,
   cardPaymentsApi,
+  TAP_TO_PHONE_PROVIDER,
 } from "@/lib/api/card-payments";
 import { errorMessage } from "@/lib/api/client";
 import { formatDateTime, formatMoney } from "@/lib/format";
@@ -44,6 +46,7 @@ const STATUS_STYLE: Record<CardPaymentStatus, { label: string; tone: string }> =
   APPROVED: { label: "Approved", tone: "bg-emerald-500/12 text-emerald-700 dark:text-emerald-400" },
   DECLINED: { label: "Declined", tone: "bg-destructive/10 text-destructive" },
   FAILED: { label: "Failed", tone: "bg-destructive/10 text-destructive" },
+  CANCELLED: { label: "Cancelled", tone: "bg-muted text-muted-foreground" },
   VOIDED: { label: "Voided", tone: "bg-muted text-muted-foreground" },
   PARTIALLY_REFUNDED: {
     label: "Partly refunded",
@@ -76,8 +79,16 @@ export function CardPaymentsView() {
   const testMode = Boolean(config.data?.testMode);
   const tab = url.get("tab") === "test-cards" && testMode ? "test-cards" : "payments";
   const search = url.get("q") ?? "";
+  const tapEnabled = Boolean(config.data?.tapToPhone?.enabled);
+  /** Daily check: phone taps nobody has ticked off against the Business Center. */
+  const toCheck = url.get("check") === "1";
 
-  const query = { page: url.page, search: search || undefined, branchId: branchId ?? undefined };
+  const query = {
+    page: url.page,
+    search: search || undefined,
+    branchId: branchId ?? undefined,
+    ...(toCheck ? { provider: TAP_TO_PHONE_PROVIDER, verified: false } : {}),
+  };
   const payments = useQuery({
     queryKey: ["card-payments", "list", query],
     queryFn: () => cardPaymentsApi.list(query),
@@ -90,14 +101,18 @@ export function CardPaymentsView() {
       <PageHeader
         title="Card payments"
         description={
-          config.data && !config.data.enabled
+          config.data && !config.data.enabled && !tapEnabled
             ? "The card gateway is off (PAYMENT_PROVIDER=disabled). Card sales are recorded manually."
-            : "Charges made through the card gateway, with their status and history."
+            : "Card charges (card form and phone taps), with their status and history."
         }
         actions={
-          config.data?.enabled ? (
+          config.data?.enabled || tapEnabled ? (
             <Badge variant={testMode ? "secondary" : "default"}>
-              {testMode ? "Sandbox" : "Live"} · {config.data.provider}
+              {testMode ? "Test" : "Live"}
+              {config.data?.provider ? ` · ${config.data.provider}` : ""}
+              {tapEnabled
+                ? ` · phone tap${config.data?.tapToPhone.mode === "mock" ? " (simulated)" : ""}`
+                : ""}
             </Badge>
           ) : null
         }
@@ -109,12 +124,24 @@ export function CardPaymentsView() {
         </TabsList>
 
         <TabsContent value="payments" className="space-y-4">
-          <SearchInput
-            value={search}
-            onChange={(q) => url.set({ q })}
-            placeholder="Invoice, last 4 digits or gateway id"
-            label="Search card payments"
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <SearchInput
+              value={search}
+              onChange={(q) => url.set({ q })}
+              placeholder="Invoice, last 4 digits or gateway id"
+              label="Search card payments"
+            />
+            {tapEnabled && (
+              <Button
+                variant={toCheck ? "secondary" : "outline"}
+                size="sm"
+                aria-pressed={toCheck}
+                onClick={() => url.set({ check: toCheck ? null : "1" })}
+              >
+                <Smartphone /> Phone taps to check
+              </Button>
+            )}
+          </div>
           <Card className="gap-0 py-0">
             {payments.isError ? (
               <QueryError error={payments.error} onRetry={() => void payments.refetch()} />
@@ -127,14 +154,24 @@ export function CardPaymentsView() {
                   rows={payments.data?.items}
                   rowKey={(p) => p.id}
                   onRowClick={setSelected}
-                  empty={<EmptyState title="No card payments yet" />}
+                  empty={
+                    <EmptyState
+                      title={toCheck ? "Every phone tap is checked" : "No card payments yet"}
+                    />
+                  }
                   columns={[
                     { key: "date", header: "Date", cell: (p) => formatDateTime(p.createdAt) },
                     {
                       key: "card",
                       header: "Card",
                       cell: (p) => (
-                        <span className="font-mono text-xs">
+                        <span className="inline-flex items-center gap-1.5 font-mono text-xs">
+                          {p.provider === TAP_TO_PHONE_PROVIDER && (
+                            <Smartphone
+                              className="size-3.5 text-muted-foreground"
+                              aria-label="Phone tap"
+                            />
+                          )}
                           {p.cardBrand ?? "Card"} {p.maskedPan ?? ""}
                         </span>
                       ),
@@ -188,8 +225,9 @@ function PaymentSheet({ paymentId, onClose }: { paymentId: string | null; onClos
   const queryClient = useQueryClient();
   const canVoid = usePermission("sales:cancel");
   const canRefund = usePermission("sales:return");
-  const [action, setAction] = useState<"void" | "refund" | null>(null);
+  const [action, setAction] = useState<"void" | "refund" | "verify" | null>(null);
   const [reason, setReason] = useState("");
+  const [refunded, setRefunded] = useState("");
 
   const detail = useQuery({
     queryKey: ["card-payments", "detail", paymentId],
@@ -199,14 +237,26 @@ function PaymentSheet({ paymentId, onClose }: { paymentId: string | null; onClos
 
   const reverse = useMutation({
     mutationFn: () =>
-      action === "void"
-        ? cardPaymentsApi.void(paymentId!, reason.trim())
-        : cardPaymentsApi.refund(paymentId!, reason.trim()),
+      action === "verify"
+        ? cardPaymentsApi.verify(paymentId!, {
+            note: reason.trim(),
+            ...(refunded.trim() ? { refundedAmount: refunded.trim() } : {}),
+          })
+        : action === "void"
+          ? cardPaymentsApi.void(paymentId!, reason.trim())
+          : cardPaymentsApi.refund(paymentId!, reason.trim()),
     meta: { silent: true },
     onSuccess: (payment) => {
-      toast.success(action === "void" ? "Card payment voided" : "Refund sent to the card");
+      toast.success(
+        action === "verify"
+          ? "Marked as checked"
+          : action === "void"
+            ? "Card payment voided"
+            : "Refund sent to the card",
+      );
       setAction(null);
       setReason("");
+      setRefunded("");
       queryClient.setQueryData(
         ["card-payments", "detail", paymentId],
         (old: CardPayment | undefined) => (old ? { ...old, ...payment } : payment),
@@ -218,6 +268,8 @@ function PaymentSheet({ paymentId, onClose }: { paymentId: string | null; onClos
   const p = detail.data;
   const holdsMoney = p && (p.status === "APPROVED" || p.status === "PARTIALLY_REFUNDED");
   const saleActive = p?.saleStatus === "COMPLETED";
+  const isTap = p?.provider === TAP_TO_PHONE_PROVIDER;
+  const canCheck = Boolean(p && isTap && canVoid && p.status !== "PENDING");
 
   return (
     <Sheet
@@ -267,6 +319,29 @@ function PaymentSheet({ paymentId, onClose }: { paymentId: string | null; onClos
               <dd className="font-mono text-xs break-all">{p.providerTxnId ?? "—"}</dd>
               <dt className="text-muted-foreground">Environment</dt>
               <dd>{p.environment === "SANDBOX" ? "Sandbox (test)" : "Production"}</dd>
+              {isTap && (
+                <>
+                  <dt className="text-muted-foreground">Phone</dt>
+                  <dd>
+                    {p.claimedBy ? (
+                      <>
+                        {p.claimedBy.name}{" "}
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {p.claimedDeviceId}
+                        </span>
+                      </>
+                    ) : (
+                      "no phone took it"
+                    )}
+                  </dd>
+                  <dt className="text-muted-foreground">Checked</dt>
+                  <dd>
+                    {p.verifiedBy && p.verifiedAt
+                      ? `${p.verifiedBy.name}, ${formatDateTime(p.verifiedAt)}`
+                      : "not yet"}
+                  </dd>
+                </>
+              )}
             </dl>
             {p.errorMessage && (
               <p className="rounded-md bg-muted p-2 text-xs">
@@ -293,7 +368,15 @@ function PaymentSheet({ paymentId, onClose }: { paymentId: string | null; onClos
               </ol>
             </section>
 
-            {holdsMoney && saleActive && (canVoid || canRefund) && (
+            {isTap && (
+              <p className="text-xs text-muted-foreground">
+                Charged on a phone: the result came from the phone, not the gateway. Compare it with
+                the Business Center transaction report and mark it as checked. Refunds for phone
+                taps are made in the Business Center, then recorded here.
+              </p>
+            )}
+
+            {!isTap && holdsMoney && saleActive && (canVoid || canRefund) && (
               <p className="text-xs text-muted-foreground">
                 To give this money back, cancel the sale or process a return with refund method
                 Card: the gateway is updated automatically.
@@ -303,20 +386,40 @@ function PaymentSheet({ paymentId, onClose }: { paymentId: string | null; onClos
             {action && (
               <Field>
                 <FieldLabel htmlFor="card-reason">
-                  Reason for the {action === "void" ? "void" : "refund"}
+                  {action === "verify"
+                    ? "What you checked"
+                    : `Reason for the ${action === "void" ? "void" : "refund"}`}
                 </FieldLabel>
                 <Textarea
                   id="card-reason"
                   value={reason}
                   maxLength={500}
+                  placeholder={
+                    action === "verify" ? "Matches Business Center transaction …" : undefined
+                  }
                   onChange={(e) => setReason(e.target.value)}
                 />
+              </Field>
+            )}
+            {action === "verify" && holdsMoney && (
+              <Field>
+                <FieldLabel htmlFor="card-refunded">Refunded in the Business Center</FieldLabel>
+                <Input
+                  id="card-refunded"
+                  inputMode="decimal"
+                  placeholder="0.00"
+                  value={refunded}
+                  onChange={(e) => setRefunded(e.target.value)}
+                />
+                <FieldDescription>
+                  Only if money was given back there. Leave empty when nothing was refunded.
+                </FieldDescription>
               </Field>
             )}
             <FormAlert message={reverse.isError ? errorMessage(reverse.error) : null} />
           </div>
         )}
-        {p && holdsMoney && !saleActive && (canVoid || canRefund) && (
+        {p && (canCheck || (!isTap && holdsMoney && !saleActive && (canVoid || canRefund))) && (
           <SheetFooter className="flex-row justify-end gap-2">
             {action ? (
               <>
@@ -328,21 +431,26 @@ function PaymentSheet({ paymentId, onClose }: { paymentId: string | null; onClos
                   Back
                 </Button>
                 <Button
-                  variant="destructive"
+                  variant={action === "verify" ? "default" : "destructive"}
                   disabled={reason.trim().length < 3 || reverse.isPending}
                   onClick={() => reverse.mutate()}
                 >
-                  Confirm {action}
+                  {action === "verify" ? "Mark as checked" : `Confirm ${action}`}
                 </Button>
               </>
             ) : (
               <>
-                {canVoid && p.status === "APPROVED" && (
+                {canCheck && (
+                  <Button variant="outline" onClick={() => setAction("verify")}>
+                    <CheckCheck /> {p.verifiedAt ? "Check again" : "Mark as checked"}
+                  </Button>
+                )}
+                {!isTap && holdsMoney && !saleActive && canVoid && p.status === "APPROVED" && (
                   <Button variant="outline" onClick={() => setAction("void")}>
                     <XCircle /> Void
                   </Button>
                 )}
-                {canRefund && (
+                {!isTap && holdsMoney && !saleActive && canRefund && (
                   <Button variant="outline" onClick={() => setAction("refund")}>
                     <Undo2 /> Refund
                   </Button>

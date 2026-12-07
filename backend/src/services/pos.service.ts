@@ -1228,6 +1228,20 @@ export const posService = {
         const branch = await branchRepository.findBasic(cart.branchId, tx);
         if (!branch?.isActive)
           throw AppError.unprocessable('BRANCH_INACTIVE', 'Branch is inactive');
+        // A card (web form or phone tap) may be charging this cart right now:
+        // completing it some other way could make the customer pay twice.
+        const card = await tx.cardPayment.findFirst({
+          where: { saleId: id, status: { in: ['PENDING', 'APPROVED'] } },
+          select: { id: true },
+        });
+        if (card && !input.payments.some((p) => p.cardPaymentId === card.id)) {
+          throw new AppError(
+            409,
+            'CARD_PAYMENT_IN_PROGRESS',
+            'A card payment for this cart is in progress or approved',
+            { cardPaymentId: card.id },
+          );
+        }
         const sale = await tx.sale.findUniqueOrThrow({
           where: { id },
           select: { customerId: true, orderDiscountType: true, orderDiscountValue: true },

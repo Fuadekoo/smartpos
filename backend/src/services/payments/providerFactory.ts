@@ -62,3 +62,47 @@ export function setPaymentProviderForTesting(provider: PaymentProvider | null | 
 
 export const paymentEnvironment = (): 'SANDBOX' | 'PRODUCTION' =>
   env.PAYMENT_ENV === 'production' ? 'PRODUCTION' : 'SANDBOX';
+
+// -----------------------------------------------------------------------------
+// Tap to phone (Android companion app charges the card on its own NFC reader)
+// -----------------------------------------------------------------------------
+
+export { TAP_TO_PHONE_PROVIDER } from '../../constants/payments.js';
+
+export type TapToPhoneMode = 'disabled' | 'mock' | 'sdk';
+let tapModeOverride: TapToPhoneMode | undefined;
+
+/** disabled | mock (simulated taps, no real card) | sdk (the Visa Tap to Pay SDK). */
+export function tapToPhoneMode(): TapToPhoneMode {
+  return tapModeOverride ?? env.TAP_TO_PHONE_MODE;
+}
+
+export function tapToPhoneEnabled(): boolean {
+  return tapToPhoneMode() !== 'disabled';
+}
+
+/** Tests: force a tap-to-phone mode (undefined = back to config). */
+export function setTapToPhoneModeForTesting(mode: TapToPhoneMode | undefined) {
+  tapModeOverride = mode;
+}
+
+export interface TapToPhoneCredentials {
+  merchantId: string;
+  merchantSecret: string;
+}
+let tapCredentialsOverride: TapToPhoneCredentials | null | undefined;
+
+/** SDK credentials for the phones (sdk mode). Never log the secret. */
+export function tapToPhoneCredentials(): TapToPhoneCredentials | null {
+  if (tapCredentialsOverride !== undefined) return tapCredentialsOverride;
+  const merchantId = env.VA_TAP_MERCHANT_ID ?? env.VA_MERCHANT_ID;
+  const merchantSecret = env.VA_TAP_SECRET_KEY;
+  return merchantId && merchantSecret ? { merchantId, merchantSecret } : null;
+}
+
+/** Tests: fake SDK credentials (undefined = back to config). */
+export function setTapToPhoneCredentialsForTesting(
+  creds: TapToPhoneCredentials | null | undefined,
+) {
+  tapCredentialsOverride = creds;
+}

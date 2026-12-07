@@ -24,6 +24,8 @@ enum CardPaymentStatus {
   VOIDED
   PARTIALLY_REFUNDED
   REFUNDED
+  /// The cardholder or cashier cancelled on the payment device (tap to phone); no money moved.
+  CANCELLED
 }
 
 /// Which gateway environment created the record. Sandbox and production data
@@ -42,42 +44,58 @@ enum CardPaymentEventType {
   REFUND
   WEBHOOK
   RECONCILIATION
+  /// A payment device (tap-to-phone app) took the payment to charge it.
+  CLAIMED
+  /// A supervisor checked the payment against the gateway's reports.
+  VERIFIED
 }
 
 model CardPayment {
-  id             String             @id @default(uuid()) @db.Uuid
+  id              String             @id @default(uuid()) @db.Uuid
   /// The order (POS cart / sale) this payment pays for.
-  saleId         String             @db.Uuid
-  amount         Decimal            @db.Decimal(14, 2)
-  currency       String             @db.Char(3)
-  status         CardPaymentStatus  @default(PENDING)
-  /// "visa-acceptance" or "mock".
-  provider       String             @db.VarChar(30)
-  environment    PaymentEnvironment
+  saleId          String             @db.Uuid
+  amount          Decimal            @db.Decimal(14, 2)
+  currency        String             @db.Char(3)
+  status          CardPaymentStatus  @default(PENDING)
+  /// "visa-acceptance", "mock" (web card form) or "tap-to-phone" (companion app).
+  provider        String             @db.VarChar(30)
+  environment     PaymentEnvironment
   /// Gateway transaction id (Cybersource payment id).
-  providerTxnId  String?            @unique @db.VarChar(64)
-  authCode       String?            @db.VarChar(16)
+  providerTxnId   String?            @unique @db.VarChar(64)
+  authCode        String?            @db.VarChar(16)
   /// Last four digits only. Never store more of the card number.
-  maskedPan      String?            @db.VarChar(4)
-  cardBrand      String?            @db.VarChar(20)
-  idempotencyKey String             @unique @db.VarChar(100)
-  errorCode      String?            @db.VarChar(64)
-  errorMessage   String?            @db.VarChar(255)
-  refundedAmount Decimal            @default(0) @db.Decimal(14, 2)
+  maskedPan       String?            @db.VarChar(4)
+  cardBrand       String?            @db.VarChar(20)
+  idempotencyKey  String             @unique @db.VarChar(100)
+  errorCode       String?            @db.VarChar(64)
+  errorMessage    String?            @db.VarChar(255)
+  refundedAmount  Decimal            @default(0) @db.Decimal(14, 2)
   /// Non-card tenders (e.g. cash) that complete the sale together with this payment.
-  otherTenders   Json?
-  note           String?            @db.VarChar(500)
-  initiatedById  String             @db.Uuid
-  approvedAt     DateTime?
-  createdAt      DateTime           @default(now())
-  updatedAt      DateTime           @updatedAt
+  otherTenders    Json?
+  note            String?            @db.VarChar(500)
+  initiatedById   String             @db.Uuid
+  approvedAt      DateTime?
+  /// Tap to phone: the device (and its signed-in user) charging this payment.
+  /// Only that device may report the result, so two phones never charge the same order.
+  claimedById     String?            @db.Uuid
+  claimedDeviceId String?            @db.VarChar(100)
+  claimedAt       DateTime?
+  /// Tap to phone results come from the device, not the gateway: a supervisor
+  /// ticks them off against the gateway's reports.
+  verifiedById    String?            @db.Uuid
+  verifiedAt      DateTime?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
 
   sale        Sale               @relation(fields: [saleId], references: [id], onDelete: Restrict)
   initiatedBy User               @relation("CardPaymentInitiatedBy", fields: [initiatedById], references: [id], onDelete: Restrict)
+  claimedBy   User?              @relation("CardPaymentClaimedBy", fields: [claimedById], references: [id], onDelete: Restrict)
+  verifiedBy  User?              @relation("CardPaymentVerifiedBy", fields: [verifiedById], references: [id], onDelete: Restrict)
   tender      Payment?
   events      CardPaymentEvent[]
 
   @@index([saleId])
+  @@index([provider, status])
   @@index([status, createdAt])
   @@index([createdAt])
   @@map("card_payments")
@@ -89,7 +107,7 @@ model CardPaymentEvent {
   /// Null for a webhook that matched no payment.
   cardPaymentId String?              @db.Uuid
   type          CardPaymentEventType
-  /// API | PROVIDER | WEBHOOK | RECONCILIATION | SYSTEM
+  /// API | PROVIDER | WEBHOOK | RECONCILIATION | SYSTEM | DEVICE
   source        String               @db.VarChar(20)
   fromStatus    CardPaymentStatus?
   toStatus      CardPaymentStatus?

@@ -170,10 +170,10 @@ model Payment {
   paidAt         DateTime            @default(now())
   createdAt      DateTime            @default(now())
 
-  sale       Sale        @relation(fields: [saleId], references: [id], onDelete: Restrict)
-  saleReturn SaleReturn? @relation(fields: [saleReturnId], references: [id], onDelete: Restrict)
-  receivedBy User        @relation(fields: [receivedById], references: [id], onDelete: Restrict)
-  cashShift  CashShift?  @relation(fields: [cashShiftId], references: [id], onDelete: Restrict)
+  sale        Sale         @relation(fields: [saleId], references: [id], onDelete: Restrict)
+  saleReturn  SaleReturn?  @relation(fields: [saleReturnId], references: [id], onDelete: Restrict)
+  receivedBy  User         @relation(fields: [receivedById], references: [id], onDelete: Restrict)
+  cashShift   CashShift?   @relation(fields: [cashShiftId], references: [id], onDelete: Restrict)
   cardPayment CardPayment? @relation(fields: [cardPaymentId], references: [id], onDelete: Restrict)
 
   @@index([saleId])

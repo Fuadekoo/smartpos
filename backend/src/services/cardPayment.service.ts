@@ -41,7 +41,13 @@ import type {
   ListCardPaymentsQuery,
 } from '../validators/cardPayment.validator.js';
 import { AUDIT_ACTIONS, auditService } from './audit.service.js';
-import { getPaymentProvider, paymentEnvironment } from './payments/providerFactory.js';
+import {
+  getPaymentProvider,
+  paymentEnvironment,
+  TAP_TO_PHONE_PROVIDER,
+  tapToPhoneEnabled,
+  tapToPhoneMode,
+} from './payments/providerFactory.js';
 import {
   assertTransition,
   canTransition,
@@ -59,6 +65,10 @@ type Source = EventInput['source'];
 // -----------------------------------------------------------------------------
 // DTO
 // -----------------------------------------------------------------------------
+
+function person(u: { id: string; firstName: string; lastName: string }) {
+  return { id: u.id, name: `${u.firstName} ${u.lastName}`.trim() };
+}
 
 export function toCardPaymentDto(p: CardPaymentRecord) {
   return {
@@ -84,10 +94,14 @@ export function toCardPaymentDto(p: CardPaymentRecord) {
     cardBrand: p.cardBrand,
     errorCode: p.errorCode,
     errorMessage: p.errorMessage,
-    initiatedBy: {
-      id: p.initiatedBy.id,
-      name: `${p.initiatedBy.firstName} ${p.initiatedBy.lastName}`.trim(),
-    },
+    initiatedBy: person(p.initiatedBy),
+    /** Tap to phone: the phone (and its signed-in user) charging this payment. */
+    claimedBy: p.claimedBy ? person(p.claimedBy) : null,
+    claimedDeviceId: p.claimedDeviceId,
+    claimedAt: p.claimedAt,
+    /** Tap to phone: a supervisor checked it against the gateway's reports. */
+    verifiedBy: p.verifiedBy ? person(p.verifiedBy) : null,
+    verifiedAt: p.verifiedAt,
     approvedAt: p.approvedAt,
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
@@ -106,6 +120,16 @@ function requireProvider(): PaymentProvider {
     throw AppError.unprocessable('CARD_PAYMENTS_DISABLED', 'Card payments are not enabled');
   }
   return provider;
+}
+
+/** Tap to phone money moves on the phone or in the Business Center, never from here. */
+function assertNotTap(payment: CardPaymentRecord) {
+  if (payment.provider === TAP_TO_PHONE_PROVIDER) {
+    throw AppError.unprocessable(
+      'TAP_TO_PHONE_REVERSAL',
+      'Void or refund tap to phone payments in the Business Center, then record it with "Mark as checked"',
+    );
+  }
 }
 
 async function load(id: string): Promise<CardPaymentRecord> {
@@ -367,13 +391,16 @@ async function reverse(
   source: Source,
   failure?: { errorCode: string; errorMessage: string },
 ): Promise<CardPaymentRecord> {
-  const provider = requireProvider();
   const payment = await load(paymentId);
   if (!holdsFunds(payment.status)) return payment;
 
   const target = await refundTarget(payment);
   const outstanding = target.minus(payment.refundedAmount);
   if (outstanding.lessThanOrEqualTo(0)) return payment;
+  if (payment.provider === TAP_TO_PHONE_PROVIDER) {
+    return flagTapReversal(payment, outstanding.toFixed(2), source, failure);
+  }
+  const provider = requireProvider();
 
   const request = {
     reference: payment.id,
@@ -454,6 +481,73 @@ async function reverse(
     });
   }
   return load(paymentId);
+}
+
+/**
+ * Tap to phone money is never moved back automatically: this server has no
+ * documented way to void or refund a device transaction. It is flagged
+ * (CHECK_GATEWAY) for a supervisor, who refunds it in the Business Center and
+ * records that with "Mark as checked". Flagged payments are skipped by the
+ * reconciliation job, so the flag is raised once.
+ */
+async function flagTapReversal(
+  payment: CardPaymentRecord,
+  amount: string,
+  source: Source,
+  failure?: { errorCode: string; errorMessage: string },
+): Promise<CardPaymentRecord> {
+  if (payment.errorCode === 'CHECK_GATEWAY') return payment;
+  const why = failure?.errorMessage ? `${failure.errorMessage}. ` : '';
+  const message = `${why}Refund ${amount} ${payment.currency} in the Business Center, then mark it as checked`;
+  await cardPaymentRepository.update(payment.id, {
+    errorCode: 'CHECK_GATEWAY',
+    errorMessage: truncate(message, 255),
+  });
+  await recordEvent({
+    cardPaymentId: payment.id,
+    type: 'REFUND',
+    source,
+    message: `Refund needed (tap to phone, not automatic): ${message}`,
+    payload: { amount, reason: failure?.errorCode ?? null },
+  });
+  return load(payment.id);
+}
+
+/**
+ * Tap to phone payments no phone reported on in time. Unclaimed: nothing was
+ * charged, so it simply expires. Claimed: the phone may have charged the card
+ * and lost its connection, so it fails as CHECK_GATEWAY; a late result from
+ * that phone still counts (FAILED → APPROVED).
+ */
+async function expireTapPayment(payment: CardPaymentRecord, now: Date): Promise<boolean> {
+  if (payment.provider !== TAP_TO_PHONE_PROVIDER || payment.status !== 'PENDING') return false;
+  const claimDeadline = payment.createdAt.getTime() + env.TAP_TO_PHONE_CLAIM_MINUTES * 60_000;
+  const resultDeadline = payment.claimedAt
+    ? payment.claimedAt.getTime() + env.TAP_TO_PHONE_RESULT_MINUTES * 60_000
+    : null;
+  if (resultDeadline === null) {
+    if (now.getTime() <= claimDeadline) return false;
+    return transition(
+      payment,
+      'FAILED',
+      {
+        errorCode: 'EXPIRED',
+        errorMessage: 'No phone picked up this payment in time. Nothing was charged.',
+      },
+      { source: 'RECONCILIATION', message: 'Not claimed by a phone in time' },
+    );
+  }
+  if (now.getTime() <= resultDeadline) return false;
+  return transition(
+    payment,
+    'FAILED',
+    {
+      errorCode: 'CHECK_GATEWAY',
+      errorMessage:
+        'The phone never reported a result. Check the Business Center before charging the card again.',
+    },
+    { source: 'RECONCILIATION', message: 'No result from the phone in time' },
+  );
 }
 
 /** Applies what the gateway reports (webhook / reconciliation) to our record. */
@@ -571,13 +665,18 @@ export const cardPaymentService = {
   /** Public, non-secret settings for the UI (banner, card form). */
   async config(actor: AuthUser) {
     const provider = getPaymentProvider();
+    const tapMode = tapToPhoneMode();
+    const tap = tapMode !== 'disabled';
     const branchId = actor.defaultBranchId ?? actor.branchIds[0] ?? null;
+    const sandbox = env.PAYMENT_ENV === 'sandbox';
     return {
       enabled: provider !== null,
       provider: provider?.name ?? null,
       environment: env.PAYMENT_ENV,
-      testMode: provider !== null && env.PAYMENT_ENV === 'sandbox',
-      currency: provider ? await chargeCurrency(branchId) : null,
+      testMode: (provider !== null && sandbox) || (tap && (sandbox || tapMode === 'mock')),
+      currency: provider || tap ? await chargeCurrency(branchId) : null,
+      /** Tap to phone: an Android phone charges the card (mock = simulated taps). */
+      tapToPhone: { enabled: tap, mode: tap ? tapMode : null },
     };
   },
 
@@ -693,8 +792,10 @@ export const cardPaymentService = {
   },
 
   async getById(id: string, actor: AuthUser) {
-    const payment = await load(id);
+    let payment = await load(id);
     assertCanSee(payment, actor);
+    // A polling screen should not wait for the reconciliation job.
+    if (await expireTapPayment(payment, new Date())) payment = await load(id);
     const events = await cardPaymentRepository.listEvents(id);
     return { ...toCardPaymentDto(payment), events };
   },
@@ -708,6 +809,8 @@ export const cardPaymentService = {
     }
     if (query.status) where.status = query.status;
     if (query.saleId) where.saleId = query.saleId;
+    if (query.provider) where.provider = query.provider;
+    if (query.verified !== undefined) where.verifiedAt = query.verified ? { not: null } : null;
     if (query.search) {
       where.OR = [
         { providerTxnId: { contains: query.search, mode: 'insensitive' } },
@@ -726,6 +829,7 @@ export const cardPaymentService = {
   async void(id: string, reason: string, actor: AuthUser, ctx: RequestContext) {
     const payment = await load(id);
     assertBranchAccess(actor, payment.sale.branchId);
+    assertNotTap(payment);
     if (payment.status !== 'APPROVED') {
       throw AppError.unprocessable('NOT_VOIDABLE', 'Only an approved card payment can be voided');
     }
@@ -753,6 +857,7 @@ export const cardPaymentService = {
   async refund(id: string, reason: string, actor: AuthUser, ctx: RequestContext) {
     const payment = await load(id);
     assertBranchAccess(actor, payment.sale.branchId);
+    assertNotTap(payment);
     if (!holdsFunds(payment.status)) {
       throw AppError.unprocessable('NOT_REFUNDABLE', 'This card payment holds no money to refund');
     }
@@ -780,11 +885,13 @@ export const cardPaymentService = {
    * and retried by the reconciliation job.
    */
   async syncSaleReversals(saleId: string): Promise<void> {
-    if (!getPaymentProvider()) return;
     try {
       const payments = await cardPaymentRepository.findActiveForSale(saleId);
       for (const payment of payments) {
-        if (holdsFunds(payment.status)) await reverse(payment.id, 'SYSTEM');
+        if (!holdsFunds(payment.status)) continue;
+        // Web payments need the gateway; tap payments are flagged for a person.
+        if (payment.provider !== TAP_TO_PHONE_PROVIDER && !getPaymentProvider()) continue;
+        await reverse(payment.id, 'SYSTEM');
       }
     } catch (error) {
       logger.error('Card reversal after sale change failed', { saleId, error });
@@ -834,10 +941,13 @@ export const cardPaymentService = {
 
     // Same event for the same transaction = a retry: process once.
     const externalId = `${eventType}:${transactionId ?? body?.webhookId ?? 'none'}`.slice(0, 100);
-    const matches = await cardPaymentRepository.findManyByProviderIds({
-      providerTxnIds: transactionId ? [transactionId] : [],
-      references: reference && /^[0-9a-f-]{36}$/i.test(reference) ? [reference] : [],
-    });
+    // Tap to phone results come from the phone, not from this gateway account.
+    const matches = (
+      await cardPaymentRepository.findManyByProviderIds({
+        providerTxnIds: transactionId ? [transactionId] : [],
+        references: reference && /^[0-9a-f-]{36}$/i.test(reference) ? [reference] : [],
+      })
+    ).filter((p) => p.provider !== TAP_TO_PHONE_PROVIDER);
     try {
       await cardPaymentRepository.addEvent({
         cardPaymentId: matches[0]?.id ?? null,
@@ -876,12 +986,31 @@ export const cardPaymentService = {
   /** Resolves stale PENDING payments and reverses card money the books gave back. */
   async reconcile(now = new Date()) {
     const provider = getPaymentProvider();
-    if (!provider) return { checked: 0, reversed: 0 };
+    const tap = tapToPhoneEnabled();
+    if (!provider && !tap) return { checked: 0, reversed: 0, expired: 0 };
     const before = new Date(now.getTime() - env.PAYMENT_PENDING_MINUTES * 60_000);
     let checked = 0;
     let reversed = 0;
+    let expired = 0;
 
-    for (const payment of await cardPaymentRepository.findStalePending(before, 50)) {
+    if (tap) {
+      const stale = await cardPaymentRepository.findTapStale(
+        new Date(now.getTime() - env.TAP_TO_PHONE_CLAIM_MINUTES * 60_000),
+        new Date(now.getTime() - env.TAP_TO_PHONE_RESULT_MINUTES * 60_000),
+        50,
+      );
+      for (const payment of stale) {
+        try {
+          if (await expireTapPayment(payment, now)) expired += 1;
+        } catch (error) {
+          logger.warn('Tap to phone expiry failed', { paymentId: payment.id, error });
+        }
+      }
+    }
+
+    const pending = provider ? await cardPaymentRepository.findStalePending(before, 50) : [];
+    for (const payment of pending) {
+      if (!provider) break;
       checked += 1;
       try {
         const status = await provider.getStatus({
@@ -902,8 +1031,14 @@ export const cardPaymentService = {
     }
 
     for (const payment of await cardPaymentRepository.findNeedingReversal(before, 50)) {
+      const isTap = payment.provider === TAP_TO_PHONE_PROVIDER;
+      if (!isTap && !provider) continue;
       try {
-        if (payment.errorCode === 'REVERSAL_PENDING' || payment.errorCode === 'REVERSAL_FAILED') {
+        if (
+          provider &&
+          !isTap &&
+          (payment.errorCode === 'REVERSAL_PENDING' || payment.errorCode === 'REVERSAL_FAILED')
+        ) {
           // Before retrying, check whether the money already went back (a
           // timed-out void, or a refund made in the gateway portal).
           const status = await provider.getStatus({
@@ -928,8 +1063,10 @@ export const cardPaymentService = {
         logger.warn('Card reversal retry failed', { paymentId: payment.id, error });
       }
     }
-    if (checked + reversed > 0) logger.info('Card payment reconciliation', { checked, reversed });
-    return { checked, reversed };
+    if (checked + reversed + expired > 0) {
+      logger.info('Card payment reconciliation', { checked, reversed, expired });
+    }
+    return { checked, reversed, expired };
   },
 
   /**
@@ -937,7 +1074,7 @@ export const cardPaymentService = {
    * environment (sandbox data in production or the reverse).
    */
   async assertDatabaseEnvironment(): Promise<void> {
-    if (!getPaymentProvider()) return;
+    if (!getPaymentProvider() && !tapToPhoneEnabled()) return;
     const other = await cardPaymentRepository.findOtherEnvironment(paymentEnvironment());
     if (other) {
       throw new Error(
@@ -946,4 +1083,21 @@ export const cardPaymentService = {
       );
     }
   },
+};
+
+/**
+ * Building blocks shared with the tap-to-phone service, which records results
+ * reported by the phone through the same status machine, events and checkout.
+ */
+export const cardPaymentInternals = {
+  load,
+  transition,
+  recordEvent,
+  completeSale,
+  chargeCurrency,
+  assertCanSee,
+  expireTapPayment,
+  refundTarget,
+  safeLast4,
+  truncate,
 };

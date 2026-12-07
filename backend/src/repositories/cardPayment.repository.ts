@@ -1,5 +1,6 @@
 import type { Db, TxClient } from '../config/database.js';
 import { prisma } from '../config/database.js';
+import { TAP_TO_PHONE_PROVIDER as TAP } from '../constants/payments.js';
 import type {
   CardPaymentEventType,
   CardPaymentStatus,
@@ -26,6 +27,10 @@ const cardPaymentSelect = {
   note: true,
   initiatedById: true,
   approvedAt: true,
+  claimedById: true,
+  claimedDeviceId: true,
+  claimedAt: true,
+  verifiedAt: true,
   createdAt: true,
   updatedAt: true,
   sale: {
@@ -39,6 +44,8 @@ const cardPaymentSelect = {
     },
   },
   initiatedBy: { select: { id: true, firstName: true, lastName: true } },
+  claimedBy: { select: { id: true, firstName: true, lastName: true } },
+  verifiedBy: { select: { id: true, firstName: true, lastName: true } },
 } satisfies Prisma.CardPaymentSelect;
 
 export type CardPaymentRecord = Prisma.CardPaymentGetPayload<{ select: typeof cardPaymentSelect }>;
@@ -56,7 +63,7 @@ const eventSelect = {
 export interface EventInput {
   cardPaymentId: string | null;
   type: CardPaymentEventType;
-  source: 'API' | 'PROVIDER' | 'WEBHOOK' | 'RECONCILIATION' | 'SYSTEM';
+  source: 'API' | 'PROVIDER' | 'WEBHOOK' | 'RECONCILIATION' | 'SYSTEM' | 'DEVICE';
   fromStatus?: CardPaymentStatus | null;
   toStatus?: CardPaymentStatus | null;
   externalId?: string | null;
@@ -158,10 +165,10 @@ export const cardPaymentRepository = {
     return { items, total };
   },
 
-  /** PENDING payments created before `before` (reconciliation). */
+  /** PENDING web-gateway payments created before `before` (reconciliation). */
   findStalePending(before: Date, limit: number, db: Db = prisma) {
     return db.cardPayment.findMany({
-      where: { status: 'PENDING', createdAt: { lt: before } },
+      where: { status: 'PENDING', createdAt: { lt: before }, provider: { not: TAP } },
       orderBy: { createdAt: 'asc' },
       take: limit,
       select: cardPaymentSelect,
@@ -191,6 +198,91 @@ export const cardPaymentRepository = {
         ],
       },
       orderBy: { updatedAt: 'asc' },
+      take: limit,
+      select: cardPaymentSelect,
+    });
+  },
+
+  // ---------------------------------------------------------------------------
+  // Tap to phone
+  // ---------------------------------------------------------------------------
+
+  /**
+   * Tap payments a phone can pick up: PENDING and either unclaimed (and still
+   * inside the claim window) or already claimed by this device (it restarted).
+   */
+  findTapPending(
+    params: { branch: string | { in: string[] } | undefined; deviceId: string; createdAfter: Date },
+    db: Db = prisma,
+  ) {
+    return db.cardPayment.findMany({
+      where: {
+        provider: TAP,
+        status: 'PENDING',
+        ...(params.branch ? { sale: { branchId: params.branch } } : {}),
+        OR: [
+          { claimedDeviceId: null, createdAt: { gte: params.createdAfter } },
+          { claimedDeviceId: params.deviceId },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
+      take: 50,
+      select: cardPaymentSelect,
+    });
+  },
+
+  /**
+   * Claims a PENDING tap payment for one device (compare-and-set): succeeds if
+   * nobody has claimed it yet, or this same device and user did (a repeat).
+   */
+  async claim(
+    id: string,
+    claim: { userId: string; deviceId: string; createdAfter: Date },
+    db: Db = prisma,
+  ): Promise<boolean> {
+    const result = await db.cardPayment.updateMany({
+      where: {
+        id,
+        provider: TAP,
+        status: 'PENDING',
+        OR: [
+          { claimedDeviceId: null, createdAt: { gte: claim.createdAfter } },
+          { claimedDeviceId: claim.deviceId, claimedById: claim.userId },
+        ],
+      },
+      data: { claimedById: claim.userId, claimedDeviceId: claim.deviceId, claimedAt: new Date() },
+    });
+    return result.count === 1;
+  },
+
+  /** Cancels a tap payment no phone has claimed yet (compare-and-set). */
+  async cancelUnclaimed(id: string, tx: TxClient): Promise<boolean> {
+    const result = await tx.cardPayment.updateMany({
+      where: { id, provider: TAP, status: 'PENDING', claimedDeviceId: null },
+      data: {
+        status: 'CANCELLED',
+        errorCode: 'CANCELLED',
+        errorMessage: 'Cancelled at the till before a phone took it',
+      },
+    });
+    return result.count === 1;
+  },
+
+  /**
+   * Tap payments no phone reported on in time: never claimed (created before
+   * `unclaimedBefore`) or claimed with no result (claimed before `claimedBefore`).
+   */
+  findTapStale(unclaimedBefore: Date, claimedBefore: Date, limit: number, db: Db = prisma) {
+    return db.cardPayment.findMany({
+      where: {
+        provider: TAP,
+        status: 'PENDING',
+        OR: [
+          { claimedAt: null, createdAt: { lt: unclaimedBefore } },
+          { claimedAt: { lt: claimedBefore } },
+        ],
+      },
+      orderBy: { createdAt: 'asc' },
       take: limit,
       select: cardPaymentSelect,
     });

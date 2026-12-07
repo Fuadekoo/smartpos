@@ -7,13 +7,15 @@ import type { CardPaymentStatus } from '../../generated/prisma/client.js';
 import { AppError } from '../../utils/AppError.js';
 
 const TRANSITIONS: Record<CardPaymentStatus, readonly CardPaymentStatus[]> = {
-  PENDING: ['APPROVED', 'DECLINED', 'FAILED'],
+  // CANCELLED: tap to phone only, the cardholder or cashier stopped it on the phone.
+  PENDING: ['APPROVED', 'DECLINED', 'FAILED', 'CANCELLED'],
   APPROVED: ['VOIDED', 'PARTIALLY_REFUNDED', 'REFUNDED'],
   PARTIALLY_REFUNDED: ['PARTIALLY_REFUNDED', 'REFUNDED'],
   // A timed-out payment we gave up on can still turn out to be approved at the
   // gateway; that late approval is recorded (and then voided automatically).
   FAILED: ['APPROVED'],
   DECLINED: [],
+  CANCELLED: [],
   VOIDED: [],
   REFUNDED: [],
 };
@@ -49,7 +51,7 @@ export function holdsFunds(status: CardPaymentStatus): boolean {
  * polling; anything else is final for the checkout.
  */
 export type CheckoutOutcome =
-  'processing' | 'paid' | 'declined' | 'failed' | 'voided' | 'refunded' | 'attention';
+  'processing' | 'paid' | 'declined' | 'cancelled' | 'failed' | 'voided' | 'refunded' | 'attention';
 
 export function checkoutOutcome(payment: {
   status: CardPaymentStatus;
@@ -66,6 +68,8 @@ export function checkoutOutcome(payment: {
       return payment.errorCode ? 'attention' : 'processing';
     case 'DECLINED':
       return 'declined';
+    case 'CANCELLED':
+      return 'cancelled';
     case 'FAILED':
       return 'failed';
     case 'VOIDED':

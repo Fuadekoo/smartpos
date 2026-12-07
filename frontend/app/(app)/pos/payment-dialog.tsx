@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { CardCheckout } from "@/components/payments/card-checkout";
+import { TapCheckout } from "@/components/payments/tap-checkout";
 import { FormAlert } from "@/components/forms/form-alert";
 import { Button } from "@/components/ui/button";
 import {
@@ -100,8 +101,15 @@ export function validateTenders(
   return { rowErrors, formError, paid, change, remaining: Math.max(totalCents - paid, 0), valid };
 }
 
-/** Card gateway (Visa Acceptance / mock). Without it, CARD is recorded manually as before. */
+/**
+ * Card payments: through the gateway's card form (Visa Acceptance / mock), or
+ * on a phone (tap to phone). Without either, CARD is recorded manually as before.
+ */
 export interface CardGateway {
+  /** The secure card form (web gateway) is available. */
+  web: boolean;
+  /** Tap to phone is available: an Android phone charges the card. */
+  tap: boolean;
   /** The order being paid: the current POS cart. */
   saleContext: () => SaleContext & { note?: string | null };
   /** The card was approved and the sale completed. */
@@ -176,6 +184,9 @@ function PaymentForm({
   const [touched, setTouched] = useState(false);
   /** Set while the card step is shown: what goes on the card, and the rest. */
   const [cardStep, setCardStep] = useState<{ amount: string; others: Tender[] } | null>(null);
+  /** How the card is charged when both ways are available. */
+  const [cardVia, setCardVia] = useState<"web" | "tap">(card?.web ? "web" : "tap");
+  const via = card?.web && card.tap ? cardVia : card?.web ? "web" : "tap";
   const cardRows = card ? rows.filter((r) => r.method === "CARD").length : 0;
   const cardBusyChange = useCallback((b: boolean) => onCardBusyChange?.(b), [onCardBusyChange]);
 
@@ -219,6 +230,19 @@ function PaymentForm({
       return;
     }
     onSubmit(tenders);
+  }
+
+  if (card && cardStep && via === "tap") {
+    return (
+      <TapCheckout
+        amount={cardStep.amount}
+        otherTenders={cardStep.others}
+        saleContext={card.saleContext}
+        onPaid={card.onPaid}
+        onBack={() => setCardStep(null)}
+        onBusyChange={cardBusyChange}
+      />
+    );
   }
 
   if (card && cardStep) {
@@ -341,9 +365,40 @@ function PaymentForm({
                 )}
               </div>
               {row.method === "CARD" && card && (
-                <p className="text-xs text-muted-foreground">
-                  Charged on the next step with the secure card form.
-                </p>
+                <div className="space-y-1.5">
+                  {card.web && card.tap && (
+                    <div
+                      className="inline-flex rounded-md border p-0.5"
+                      role="radiogroup"
+                      aria-label="How to charge the card"
+                    >
+                      {(
+                        [
+                          ["web", "Card form", CreditCard],
+                          ["tap", "Phone tap", Smartphone],
+                        ] as const
+                      ).map(([value, label, Icon]) => (
+                        <Button
+                          key={value}
+                          type="button"
+                          size="sm"
+                          role="radio"
+                          aria-checked={via === value}
+                          variant={via === value ? "secondary" : "ghost"}
+                          className="h-7"
+                          onClick={() => setCardVia(value)}
+                        >
+                          <Icon /> {label}
+                        </Button>
+                      ))}
+                    </div>
+                  )}
+                  <p className="text-xs text-muted-foreground">
+                    {via === "tap"
+                      ? "Charged on the next step: the customer taps their card on the phone."
+                      : "Charged on the next step with the secure card form."}
+                  </p>
+                </div>
               )}
               {(REFERENCE_REQUIRED.has(row.method) ||
                 (row.method === "CARD" && !card) ||
@@ -439,7 +494,9 @@ function PaymentForm({
           {submitting
             ? t("pos.payment.completing")
             : cardRows > 0
-              ? "Pay by card"
+              ? via === "tap"
+                ? "Pay by card (phone tap)"
+                : "Pay by card"
               : offline
                 ? "Save offline sale"
                 : t("pos.payment.complete")}

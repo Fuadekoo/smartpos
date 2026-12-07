@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { PERMISSIONS } from '../constants/permissions.js';
 import { cardPaymentController } from '../controllers/cardPayment.controller.js';
+import { tapToPhoneController } from '../controllers/tapToPhone.controller.js';
 import { documentRoute } from '../docs/route.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { requireAnyPermission, requirePermission } from '../middleware/authorize.js';
@@ -13,6 +14,7 @@ import {
   listCardPaymentsQuerySchema,
   reversalSchema,
 } from '../validators/cardPayment.validator.js';
+import { verifyCardPaymentSchema } from '../validators/tapToPhone.validator.js';
 
 const P = PERMISSIONS;
 const byId = { params: idParamSchema };
@@ -57,6 +59,13 @@ cardPaymentRouter.post(
   ...validated({ ...byId, body: reversalSchema }, cardPaymentController.refund),
 );
 
+// Tap to phone results come from the phone: a supervisor checks them off.
+cardPaymentRouter.post(
+  '/:id/verify',
+  requirePermission(P.SALES_CANCEL),
+  ...validated({ ...byId, body: verifyCardPaymentSchema }, tapToPhoneController.verify),
+);
+
 // --- OpenAPI --------------------------------------------------------------------
 const tags = ['Card payments'];
 documentRoute({
@@ -81,6 +90,7 @@ documentRoute({
     environment: z.enum(['sandbox', 'production']),
     testMode: z.boolean(),
     currency: z.string().nullable(),
+    tapToPhone: z.object({ enabled: z.boolean(), mode: z.enum(['mock', 'sdk']).nullable() }),
   }),
 });
 documentRoute({
@@ -149,4 +159,17 @@ documentRoute({
   request: { params: idParamSchema, body: reversalSchema },
   response: cardPaymentResponseSchema,
   extraErrors: [404],
+});
+documentRoute({
+  method: 'post',
+  path: '/card-payments/{id}/verify',
+  tags,
+  summary: 'Mark a tap to phone payment as checked against the Business Center',
+  description:
+    'Daily check of results reported by phones. If money was given back in the Business Center, send refundedAmount: ' +
+    'the payment becomes (partially) refunded. Recorded in the payment trail and the audit log.',
+  permissions: [P.SALES_CANCEL],
+  request: { params: idParamSchema, body: verifyCardPaymentSchema },
+  response: cardPaymentResponseSchema,
+  extraErrors: [404, 409, 422],
 });

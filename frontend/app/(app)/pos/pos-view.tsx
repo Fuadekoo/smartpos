@@ -251,8 +251,10 @@ function Register({ branchId }: { branchId: string }) {
   // --- Pay by card (payment gateway) ----------------------------------------------
   const cardConfig = useCardConfig();
   const cardGateway: CardGateway | null =
-    cardConfig.data?.enabled && !offline
+    (cardConfig.data?.enabled || cardConfig.data?.tapToPhone?.enabled) && !offline
       ? {
+          web: Boolean(cardConfig.data.enabled),
+          tap: Boolean(cardConfig.data.tapToPhone?.enabled),
           saleContext: () => ({ ...toSaleContext(cart, branchId), note: cart.note || null }),
           onPaid: (saleId) => {
             pos.clear();
