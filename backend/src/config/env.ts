@@ -278,9 +278,10 @@ const envSchema = z
     SEED_PASSWORD: z.string().min(1).optional(),
   })
   .superRefine((env, ctx) => {
-    for (const issue of [...paymentConfigIssues(env), ...tapToPhoneConfigIssues(env)]) {
-      ctx.addIssue({ code: 'custom', path: [issue.path], message: issue.message });
-    }
+    // Card payment settings are not checked here: they can come from the
+    // database (Settings → Payments). Incomplete .env payment values switch
+    // card payments off with a clear message instead of stopping the server
+    // (see services/payments/paymentConfig.ts).
     if (env.NODE_ENV !== 'production') return;
     if (env.CORS_ORIGINS.includes('*')) {
       ctx.addIssue({

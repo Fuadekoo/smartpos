@@ -42,7 +42,7 @@ export interface PaymentRuntimeConfig {
 }
 
 export function configFromEnv(): PaymentRuntimeConfig {
-  return {
+  const config: PaymentRuntimeConfig = {
     source: 'env',
     provider: env.PAYMENT_PROVIDER,
     environment: env.PAYMENT_ENV,
@@ -57,6 +57,26 @@ export function configFromEnv(): PaymentRuntimeConfig {
     tapSecretKey: env.VA_TAP_SECRET_KEY ?? null,
     problem: null,
     version: null,
+  };
+  return withoutUnsafeSettings(config, []);
+}
+
+/**
+ * Never runs half configured: card payments (and phone taps) stay off until
+ * the settings are complete and consistent, and `problem` says why.
+ */
+function withoutUnsafeSettings(
+  config: PaymentRuntimeConfig,
+  problems: string[],
+): PaymentRuntimeConfig {
+  const issues = configIssues(config);
+  if (problems.length === 0 && issues.length === 0) return config;
+  const where = config.source === 'env' ? ' (from the .env file)' : '';
+  return {
+    ...config,
+    problem: [...problems, ...issues.map((i) => i.message)].join(' ') + where,
+    provider: 'disabled',
+    tapMode: 'disabled',
   };
 }
 
@@ -137,14 +157,7 @@ export async function configFromDatabase(): Promise<PaymentRuntimeConfig | null>
     problem: null,
     version: await readVersion(),
   };
-  const issues = configIssues(config);
-  if (problems.length > 0 || issues.length > 0) {
-    // Never run half configured: card payments stay off until fixed in Settings.
-    config.problem = [...problems, ...issues.map((i) => i.message)].join(' ');
-    config.provider = 'disabled';
-    config.tapMode = 'disabled';
-  }
-  return config;
+  return withoutUnsafeSettings(config, problems);
 }
 
 /** Loads the saved settings (or falls back to .env). Call after every save. */
@@ -152,9 +165,13 @@ export async function reloadPaymentConfig(): Promise<PaymentRuntimeConfig> {
   const fromDb = await configFromDatabase();
   current = fromDb ?? configFromEnv();
   if (current.problem) {
-    logger.error('Saved card payment settings cannot be used; card payments are off', {
-      problem: current.problem,
-    });
+    logger.error(
+      'Card payment settings are incomplete; card payments are off until fixed in Settings → Payments',
+      {
+        source: current.source,
+        problem: current.problem,
+      },
+    );
   }
   return current;
 }
