@@ -51,7 +51,8 @@ The frontend is a static site: `npm run build` produces plain HTML, CSS and Java
 Card payments are off by default: `PAYMENT_PROVIDER=disabled`, so CARD is recorded manually with a reference, as before. To turn them on:
 
 - **Offline demo (no account needed):** in `backend/.env` set `PAYMENT_PROVIDER=mock` and `PAYMENT_ENV=sandbox`. The pay dialog's card step then lets you pick an outcome: approved, declined, insufficient funds or timeout.
-- **Visa Acceptance sandbox:** copy the payment lines from [`backend/.env.sandbox.example`](backend/.env.sandbox.example) and fill in your sandbox merchant id and REST shared-secret key. Use a separate database.
+- **Visa Acceptance, from the web app (recommended):** an administrator opens **Settings → Payments**, chooses **Visa Acceptance**, and enters the merchant ID, key ID and secret key under *Test keys* (and later *Production keys*). **Test connection** checks them, and the **Test mode / Production** switch chooses which set is used. Secret keys are encrypted in the database with `SETTINGS_ENCRYPTION_KEY` (set it in `backend/.env`), are never shown again, and take effect without a restart. Saved settings replace the payment values in `.env`.
+- **Visa Acceptance sandbox, from `.env`:** copy the payment lines from [`backend/.env.sandbox.example`](backend/.env.sandbox.example) and fill in your sandbox merchant id and REST shared-secret key. Use a separate database.
 - **Production:** see [GO_LIVE.md](GO_LIVE.md). It changes environment variables only.
 
 How it works:
@@ -72,6 +73,7 @@ An Android phone can charge the card instead of the web card form. The till choo
 
 - **API:** `POST /orders/:id/pay-card` (Idempotency-Key), `GET /payments/pending`, `POST /payments/:id/claim`, `POST /payments/:id/result` and `GET /payments/:id`. Code is in `backend/src/services/tapToPhone.service.ts`.
 - **Modes:** `TAP_TO_PHONE_MODE=mock` (simulated taps, for testing) or `sdk` (Visa Tap to Pay SDK, with `VA_TAP_SECRET_KEY`).
+- **Connecting phones:** **Settings → Terminals → Connect a terminal** gives a one-time code. Type it into the app once. The same page shows each phone's live status (online or offline, taking a payment, reader ready, problems, battery, user), and lets you rename a phone, move it to a branch, turn it off or disconnect it. Only connected, active phones can take payments. API: `/devices` (code in `backend/src/services/device.service.ts`).
 - **Checking:** results come from the phone, so a supervisor checks them daily under **Card payments → Phone taps to check**.
 
 Setup, safety rules and going live: [android-pos-companion/README.md](android-pos-companion/README.md) and [GO_LIVE.md](GO_LIVE.md#tap-to-phone-going-live).

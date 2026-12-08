@@ -59,18 +59,36 @@ debuggable apps, so real taps need `assembleVisaRelease`.
    cashier account (it needs `pos:sell`). The server address is
    `http://10.0.2.2:4000/api/v1` on the emulator, or `http://<pc-ip>:4000/api/v1`
    on a phone on the same Wi-Fi.
-3. On the till, add items, press **Pay**, choose **Card → Phone tap**, then
+3. **Connect the phone (once):** in the web app open **Settings → Terminals →
+   Connect a terminal**, pick a name and branch, and press **Get a code**. On the
+   phone's *Connect this phone* screen, type the code and press **Connect**. The
+   phone then shows as *Online · ready* in Settings → Terminals.
+4. On the till, add items, press **Pay**, choose **Card → Phone tap**, then
    **Pay by card (phone tap)**.
-4. On the phone the payment appears under *Payments waiting*. Tap it, press
+5. On the phone the payment appears under *Payments waiting*. Tap it, press
    **Charge**, then pick an outcome on the simulated reader. The till shows the
    result within a couple of seconds.
 
 The simulator also has **No answer (simulate a crash mid-payment)**. The app
 then shows *Result unknown: do NOT charge again*, exactly as after a real crash.
 
+## Terminal status (heartbeat)
+
+While signed in and connected, the app sends `POST /devices/heartbeat` every 20
+seconds and whenever its state changes. The heartbeat carries the state (idle,
+busy, setup, attention or error), the payment in progress, reader readiness,
+problems, battery and the app, model and Android versions. Settings → Terminals
+shows a phone as offline after a minute without one.
+
+If the phone is disconnected or turned off there, the app goes back to *Connect
+this phone*, or shows that it was turned off. It never does this in the middle
+of a payment: a result already started is still sent.
+
 ## Safety rules (built in)
 
 - **Amount:** always the server's (the claim response). The phone cannot change it.
+- **Connected phones only:** a phone must be paired in Settings → Terminals
+  (one-time code) and turned on to get the Visa key, see payments or claim them.
 - **One phone per payment:** the server's claim is compare-and-set, keyed to
   this install's random device id and the signed-in user.
 - **Never charge twice:** each step is written to storage before it runs

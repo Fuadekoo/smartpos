@@ -7,6 +7,7 @@ import { cashRegisterRouter, cashShiftRouter } from './cashRegister.routes.js';
 import { brandRouter, taxCategoryRouter, unitRouter } from './catalog.routes.js';
 import { categoryRouter } from './category.routes.js';
 import { customerRouter } from './customer.routes.js';
+import { deviceRouter } from './device.routes.js';
 import { expenseCategoryRouter, expenseRouter } from './expense.routes.js';
 import { healthRouter } from './health.routes.js';
 import { inventoryRouter, stockMovementRouter, stockTransferRouter } from './inventory.routes.js';
@@ -16,6 +17,7 @@ import { productRouter } from './product.routes.js';
 import { purchaseRouter, supplierRouter } from './purchase.routes.js';
 import { dashboardRouter, reportRouter } from './report.routes.js';
 import { roleRouter } from './role.routes.js';
+import { paymentSettingsRouter } from './paymentSettings.routes.js';
 import { orderRouter, tapPaymentRouter } from './tapToPhone.routes.js';
 import { uploadRouter } from './upload.routes.js';
 import { userRouter } from './user.routes.js';
@@ -56,6 +58,8 @@ export const routeMounts: ReadonlyArray<readonly [path: string, router: Router]>
   ['/payments', tapPaymentRouter],
   ['/payments', paymentRouter],
   ['/card-payments', cardPaymentRouter],
+  ['/devices', deviceRouter],
+  ['/payment-settings', paymentSettingsRouter],
   ['/suppliers', supplierRouter],
   ['/purchases', purchaseRouter],
   ['/customers', customerRouter],

@@ -112,6 +112,22 @@ describe.skipIf(!enabled)('tap to phone payments', () => {
       where: { key: 'pos.requireOpenShift', branchId: null },
       data: { value: false as never },
     });
+    // Only terminals paired in Settings → Terminals may take payments.
+    for (const [deviceId, session] of [
+      [PHONE_A, phoneUser],
+      [PHONE_B, otherPhoneUser],
+    ] as const) {
+      const code = await request(app)
+        .post(api('/devices/pairing-codes'))
+        .set(admin.auth)
+        .send({ name: deviceId, branchId: hq })
+        .expect(201);
+      await request(app)
+        .post(api('/devices/pair'))
+        .set(session.auth)
+        .send({ code: code.body.data.code, deviceId })
+        .expect(201);
+    }
     // Tap to phone works without the web card gateway.
     setPaymentProviderForTesting(null);
     setTapToPhoneModeForTesting('mock');
@@ -126,6 +142,47 @@ describe.skipIf(!enabled)('tap to phone payments', () => {
     setPaymentProviderForTesting(undefined);
     setTapToPhoneModeForTesting(undefined);
     await prisma.$disconnect();
+  });
+
+  describe('terminals', () => {
+    it('refuses a phone that is not paired', async () => {
+      const res = await request(app)
+        .get(api('/payments/device-config?deviceId=phone-unknown-9'))
+        .set(phoneUser.auth)
+        .expect(403);
+      expect(res.body.error.code).toBe('DEVICE_NOT_PAIRED');
+      const pending = await request(app)
+        .get(api('/payments/pending?deviceId=phone-unknown-9'))
+        .set(phoneUser.auth)
+        .expect(403);
+      expect(pending.body.error.code).toBe('DEVICE_NOT_PAIRED');
+    });
+
+    it('a turned-off terminal cannot claim, but can still report a payment it took', async () => {
+      const { id } = await claimed();
+      const device = await prisma.paymentDevice.findUniqueOrThrow({ where: { deviceId: PHONE_A } });
+      await request(app)
+        .patch(api(`/devices/${device.id}`))
+        .set(admin.auth)
+        .send({ isActive: false })
+        .expect(200);
+      try {
+        const order = await cart();
+        const other = await payCard(order.id).expect(201);
+        const refused = await claim(other.body.data.paymentId).expect(403);
+        expect(refused.body.error.code).toBe('DEVICE_DISABLED');
+        // Money may have moved on the first one: its result is still accepted.
+        await report(id, { result: 'APPROVED', transactionId: txn(), last4: '4242' }).expect(200);
+        expect((await status(id)).status).toBe('APPROVED');
+      } finally {
+        await request(app)
+          .patch(api(`/devices/${device.id}`))
+          .set(admin.auth)
+          .send({ isActive: true })
+          .expect(200);
+      }
+      // Two carts and a full checkout: slow when the whole suite runs at once.
+    }, 20_000);
   });
 
   describe('device settings', () => {

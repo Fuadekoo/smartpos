@@ -84,7 +84,45 @@ class PosApi(
             currency = d.getString("currency"),
             claimMinutes = d.getInt("claimMinutes"),
             resultMinutes = d.getInt("resultMinutes"),
+            terminalName = d.optJSONObject("terminal")?.optStringOrNull("name"),
+            terminalBranch = d.optJSONObject("terminal")?.optJSONObject("branch")?.optStringOrNull("name"),
         )
+    }
+
+    // --- Terminal (Settings → Terminals) --------------------------------------
+
+    /** Connects this phone with the one-time code shown in Settings → Terminals. */
+    suspend fun pair(code: String, deviceId: String, name: String?, model: String, osVersion: String, appVersion: String): PairedTerminal {
+        val body = JSONObject()
+            .put("code", code)
+            .put("deviceId", deviceId)
+            .put("model", model.take(100))
+            .put("osVersion", osVersion.take(40))
+            .put("appVersion", appVersion.take(40))
+        name?.takeIf { it.isNotBlank() }?.let { body.put("name", it.trim().take(80)) }
+        val d = call("POST", "/devices/pair", body) as JSONObject
+        return PairedTerminal(
+            id = d.getString("id"),
+            name = d.getString("name"),
+            branchName = d.optJSONObject("branch")?.optStringOrNull("name"),
+        )
+    }
+
+    /** "I am alive": shown live in Settings → Terminals. */
+    suspend fun heartbeat(deviceId: String, beat: Heartbeat) {
+        val body = JSONObject()
+            .put("deviceId", deviceId)
+            .put("state", beat.state)
+            .put("readerReady", beat.readerReady)
+            .put("problems", JSONArray(beat.problems.map { it.take(160) }.take(10)))
+            .put("appVersion", beat.appVersion.take(40))
+            .put("model", beat.model.take(100))
+            .put("osVersion", beat.osVersion.take(40))
+        beat.paymentId?.let { body.put("paymentId", it) }
+        beat.readerName?.let { body.put("readerName", it.take(60)) }
+        beat.batteryPercent?.let { body.put("batteryPercent", it) }
+        beat.charging?.let { body.put("charging", it) }
+        call("POST", "/devices/heartbeat", body)
     }
 
     suspend fun pending(deviceId: String): List<TapCharge> {

@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Contactless
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.HelpOutline
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.PhonelinkSetup
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
@@ -46,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -94,8 +96,15 @@ fun TapScreens(vm: TapViewModel, activity: Activity) {
                 when (val s = screen) {
                     Screen.Loading -> Centered { CircularProgressIndicator() }
                     is Screen.Login -> LoginScreen(s, vm)
+                    is Screen.Pair -> PairScreen(s, vm)
                     is Screen.Setup -> SetupScreen(s, onEnroll = { vm.enroll(activity) }, onRecheck = vm::checkDevice)
-                    is Screen.Pending -> PendingScreen(s, user?.name, onTake = vm::take, onRefresh = vm::refreshPending)
+                    is Screen.Pending -> PendingScreen(
+                        s,
+                        user?.name,
+                        terminal = config?.terminalName?.let { name -> listOfNotNull(name, config?.terminalBranch).joinToString(" · ") },
+                        onTake = vm::take,
+                        onRefresh = vm::refreshPending,
+                    )
                     is Screen.Working -> Centered {
                         CircularProgressIndicator()
                         Spacer(Modifier.height(16.dp))
@@ -155,6 +164,52 @@ private fun LoginScreen(s: Screen.Login, vm: TapViewModel) {
 }
 
 @Composable
+private fun PairScreen(s: Screen.Pair, vm: TapViewModel) {
+    var code by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf(s.suggestedName) }
+    val cleaned = code.uppercase().filter { it.isLetterOrDigit() }
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(Icons.Filled.PhonelinkSetup, contentDescription = null, modifier = Modifier.size(48.dp))
+        Text("Connect this phone", style = MaterialTheme.typography.headlineSmall)
+        Text(
+            "On the computer, open SmartPOS → Settings → Terminals → Connect a terminal, " +
+                "then type the code shown there.",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        OutlinedTextField(
+            code,
+            { v -> code = v.uppercase().filter { it.isLetterOrDigit() || it == '-' }.take(9) },
+            label = { Text("Code (e.g. ABCD-2345)") },
+            singleLine = true,
+            textStyle = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Ascii,
+                capitalization = KeyboardCapitalization.Characters,
+                autoCorrectEnabled = false,
+            ),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            name,
+            { name = it.take(80) },
+            label = { Text("Name for this phone (if the code has none)") },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        Button(
+            onClick = { vm.pair(cleaned, name) },
+            enabled = !s.busy && cleaned.length == 8,
+            modifier = Modifier.fillMaxWidth().height(52.dp),
+        ) { Text(if (s.busy) "Connecting…" else "Connect") }
+        Text(
+            "The code works once, for 10 minutes. You only do this once per phone.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+}
+
+@Composable
 private fun SetupScreen(s: Screen.Setup, onEnroll: () -> Unit, onRecheck: () -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Set up this phone", style = MaterialTheme.typography.headlineSmall)
@@ -172,9 +227,16 @@ private fun SetupScreen(s: Screen.Setup, onEnroll: () -> Unit, onRecheck: () -> 
 }
 
 @Composable
-private fun PendingScreen(s: Screen.Pending, userName: String?, onTake: (TapCharge) -> Unit, onRefresh: () -> Unit) {
+private fun PendingScreen(
+    s: Screen.Pending,
+    userName: String?,
+    terminal: String?,
+    onTake: (TapCharge) -> Unit,
+    onRefresh: () -> Unit,
+) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Payments waiting", style = MaterialTheme.typography.headlineSmall)
+        terminal?.let { Text("Terminal: $it", style = MaterialTheme.typography.bodySmall) }
         userName?.let { Text("Signed in as $it", style = MaterialTheme.typography.bodySmall) }
         if (s.offline) {
             Text("No connection: the list will refresh when the phone is back online.", color = MaterialTheme.colorScheme.error)

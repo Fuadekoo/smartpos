@@ -42,12 +42,16 @@ import type {
 } from '../validators/cardPayment.validator.js';
 import { AUDIT_ACTIONS, auditService } from './audit.service.js';
 import {
+  gatewayEnvironment,
   getPaymentProvider,
+  settingsCurrency,
+  webhookSecret,
   paymentEnvironment,
   TAP_TO_PHONE_PROVIDER,
   tapToPhoneEnabled,
   tapToPhoneMode,
 } from './payments/providerFactory.js';
+import { paymentConfig } from './payments/paymentConfig.js';
 import {
   assertTransition,
   canTransition,
@@ -122,6 +126,19 @@ function requireProvider(): PaymentProvider {
   return provider;
 }
 
+/**
+ * Whether a web card payment belongs to the gateway in use now. A payment made
+ * in test mode must never be voided or refunded with production keys (or the
+ * reverse), nor a mock payment sent to Visa.
+ */
+function onCurrentGateway(payment: CardPaymentRecord, provider = getPaymentProvider()): boolean {
+  return (
+    !!provider && payment.provider === provider.name && payment.environment === paymentEnvironment()
+  );
+}
+
+const environmentLabel = (e: string) => (e === 'SANDBOX' ? 'test mode (sandbox)' : 'production');
+
 /** Tap to phone money moves on the phone or in the Business Center, never from here. */
 function assertNotTap(payment: CardPaymentRecord) {
   if (payment.provider === TAP_TO_PHONE_PROVIDER) {
@@ -153,9 +170,10 @@ function safeLast4(value: string | null | undefined): string | null {
   return value && /^\d{4}$/.test(value) ? value : null;
 }
 
-/** Charge currency: PAYMENT_CURRENCY, else the store's currency setting. */
+/** Charge currency: the payment settings' currency, else the store's currency setting. */
 async function chargeCurrency(branchId: string | null, db?: TxClient): Promise<string> {
-  if (env.PAYMENT_CURRENCY) return env.PAYMENT_CURRENCY;
+  const fixed = settingsCurrency();
+  if (fixed) return fixed;
   const currency = await settingsService.get('currency', branchId, db);
   return currency.code;
 }
@@ -401,6 +419,13 @@ async function reverse(
     return flagTapReversal(payment, outstanding.toFixed(2), source, failure);
   }
   const provider = requireProvider();
+  if (!onCurrentGateway(payment, provider)) {
+    // Settings changed since (Settings → Payments): a person refunds it.
+    return flagTapReversal(payment, outstanding.toFixed(2), source, {
+      errorCode: failure?.errorCode ?? 'GATEWAY_CHANGED',
+      errorMessage: `Paid in ${environmentLabel(payment.environment)} with ${payment.provider}; the gateway settings have changed since`,
+    });
+  }
 
   const request = {
     reference: payment.id,
@@ -507,7 +532,7 @@ async function flagTapReversal(
     cardPaymentId: payment.id,
     type: 'REFUND',
     source,
-    message: `Refund needed (tap to phone, not automatic): ${message}`,
+    message: `Refund needed (not automatic): ${message}`,
     payload: { amount, reason: failure?.errorCode ?? null },
   });
   return load(payment.id);
@@ -668,11 +693,12 @@ export const cardPaymentService = {
     const tapMode = tapToPhoneMode();
     const tap = tapMode !== 'disabled';
     const branchId = actor.defaultBranchId ?? actor.branchIds[0] ?? null;
-    const sandbox = env.PAYMENT_ENV === 'sandbox';
+    const environment = gatewayEnvironment();
+    const sandbox = environment === 'sandbox';
     return {
       enabled: provider !== null,
       provider: provider?.name ?? null,
-      environment: env.PAYMENT_ENV,
+      environment,
       testMode: (provider !== null && sandbox) || (tap && (sandbox || tapMode === 'mock')),
       currency: provider || tap ? await chargeCurrency(branchId) : null,
       /** Tap to phone: an Android phone charges the card (mock = simulated taps). */
@@ -909,14 +935,15 @@ export const cardPaymentService = {
    */
   async handleWebhook(rawBody: Buffer, headers: Record<string, string | string[] | undefined>) {
     const provider = getPaymentProvider();
-    if (!provider || provider.name !== 'visa-acceptance' || !env.VA_WEBHOOK_SECRET) {
+    const secret = webhookSecret();
+    if (!provider || provider.name !== 'visa-acceptance' || !secret) {
       throw AppError.notFound('Webhook endpoint');
     }
     const header = headers[SIGNATURE_HEADER];
     const check = verifyWebhookSignature({
       header: Array.isArray(header) ? header[0] : header,
       rawBody,
-      secretBase64: env.VA_WEBHOOK_SECRET,
+      secretBase64: secret,
     });
     if (!check.valid) {
       logger.warn('Rejected card webhook', { reason: check.reason });
@@ -947,7 +974,7 @@ export const cardPaymentService = {
         providerTxnIds: transactionId ? [transactionId] : [],
         references: reference && /^[0-9a-f-]{36}$/i.test(reference) ? [reference] : [],
       })
-    ).filter((p) => p.provider !== TAP_TO_PHONE_PROVIDER);
+    ).filter((p) => p.provider !== TAP_TO_PHONE_PROVIDER && onCurrentGateway(p, provider));
     try {
       await cardPaymentRepository.addEvent({
         cardPaymentId: matches[0]?.id ?? null,
@@ -1011,6 +1038,8 @@ export const cardPaymentService = {
     const pending = provider ? await cardPaymentRepository.findStalePending(before, 50) : [];
     for (const payment of pending) {
       if (!provider) break;
+      // Made with other gateway settings: this gateway cannot know it.
+      if (!onCurrentGateway(payment, provider)) continue;
       checked += 1;
       try {
         const status = await provider.getStatus({
@@ -1037,6 +1066,7 @@ export const cardPaymentService = {
         if (
           provider &&
           !isTap &&
+          onCurrentGateway(payment, provider) &&
           (payment.errorCode === 'REVERSAL_PENDING' || payment.errorCode === 'REVERSAL_FAILED')
         ) {
           // Before retrying, check whether the money already went back (a
@@ -1075,10 +1105,13 @@ export const cardPaymentService = {
    */
   async assertDatabaseEnvironment(): Promise<void> {
     if (!getPaymentProvider() && !tapToPhoneEnabled()) return;
+    // Settings → Payments switches environments in place; each payment then
+    // stays with its own environment (onCurrentGateway).
+    if (paymentConfig().source !== 'env') return;
     const other = await cardPaymentRepository.findOtherEnvironment(paymentEnvironment());
     if (other) {
       throw new Error(
-        `PAYMENT_ENV=${env.PAYMENT_ENV} but this database contains ${other.environment.toLowerCase()} card payments. ` +
+        `PAYMENT_ENV=${gatewayEnvironment()} but this database contains ${other.environment.toLowerCase()} card payments. ` +
           'Keep sandbox and production data in separate databases (DATABASE_URL).',
       );
     }
@@ -1098,6 +1131,7 @@ export const cardPaymentInternals = {
   assertCanSee,
   expireTapPayment,
   refundTarget,
+  onCurrentGateway,
   safeLast4,
   truncate,
 };

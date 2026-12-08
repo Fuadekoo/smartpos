@@ -15,6 +15,27 @@ data class DeviceConfig(
     val currency: String,
     val claimMinutes: Int,
     val resultMinutes: Int,
+    /** This phone's name in Settings → Terminals, and its branch (if set). */
+    val terminalName: String? = null,
+    val terminalBranch: String? = null,
+)
+
+/** POST /devices/pair: this phone, as the server knows it. */
+data class PairedTerminal(val id: String, val name: String, val branchName: String?)
+
+/** Body of POST /devices/heartbeat: what the phone is doing and what is wrong. */
+data class Heartbeat(
+    /** idle | busy | setup | attention | error */
+    val state: String,
+    val paymentId: String?,
+    val readerReady: Boolean,
+    val readerName: String?,
+    val problems: List<String>,
+    val batteryPercent: Int?,
+    val charging: Boolean?,
+    val appVersion: String,
+    val model: String,
+    val osVersion: String,
 )
 
 /** GET /payments/pending (one row) and POST /payments/:id/claim. */

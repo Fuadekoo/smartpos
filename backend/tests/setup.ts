@@ -17,6 +17,8 @@ process.env.RATE_LIMIT_MAX = '1000';
 process.env.AUTH_RATE_LIMIT_MAX = '1000';
 process.env.BCRYPT_SALT_ROUNDS = '4'; // fast hashing in tests only (production enforces >= 10)
 process.env.LOG_SQL = 'false';
+// Fixed key for encrypting payment secrets saved in the test database.
+process.env.SETTINGS_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
 process.env.SWAGGER_ENABLED = 'true';
 process.env.LOG_LEVEL = 'error';
 // Uploaded files go to a throwaway folder, never the real data folder.

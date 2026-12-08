@@ -20,13 +20,13 @@ model Branch {
   manager User? @relation("BranchManager", fields: [managerId], references: [id], onDelete: SetNull)
 
   users            UserBranch[]
-  defaultForUsers  User[]            @relation("UserDefaultBranch")
+  defaultForUsers  User[]              @relation("UserDefaultBranch")
   inventories      Inventory[]
   stockBatches     StockBatch[]
   stockMovements   StockMovement[]
   stockAdjustments StockAdjustment[]
-  transfersOut     StockTransfer[]   @relation("TransferFrom")
-  transfersIn      StockTransfer[]   @relation("TransferTo")
+  transfersOut     StockTransfer[]     @relation("TransferFrom")
+  transfersIn      StockTransfer[]     @relation("TransferTo")
   productPrices    ProductPrice[]
   sales            Sale[]
   saleReturns      SaleReturn[]
@@ -42,6 +42,8 @@ model Branch {
   invoices         Invoice[]
   settings         BusinessSetting[]
   auditLogs        AuditLog[]
+  paymentDevices   PaymentDevice[]
+  devicePairings   DevicePairingCode[]
 
   @@index([isActive])
   @@map("branches")

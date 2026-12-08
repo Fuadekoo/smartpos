@@ -78,32 +78,35 @@ model User {
   auditLogs           AuditLog[]
 
   stockMovements        StockMovement[]
-  stockAdjustments      StockAdjustment[] @relation("AdjustmentCreatedBy")
-  approvedAdjustments   StockAdjustment[] @relation("AdjustmentApprovedBy")
-  transfersCreated      StockTransfer[]   @relation("TransferCreatedBy")
-  transfersReceived     StockTransfer[]   @relation("TransferReceivedBy")
-  sales                 Sale[]            @relation("SaleCashier")
-  salesCancelled        Sale[]            @relation("SaleCancelledBy")
-  salesCancelAuthorized Sale[]            @relation("SaleCancelAuthorizedBy")
+  stockAdjustments      StockAdjustment[]   @relation("AdjustmentCreatedBy")
+  approvedAdjustments   StockAdjustment[]   @relation("AdjustmentApprovedBy")
+  transfersCreated      StockTransfer[]     @relation("TransferCreatedBy")
+  transfersReceived     StockTransfer[]     @relation("TransferReceivedBy")
+  sales                 Sale[]              @relation("SaleCashier")
+  salesCancelled        Sale[]              @relation("SaleCancelledBy")
+  salesCancelAuthorized Sale[]              @relation("SaleCancelAuthorizedBy")
   payments              Payment[]
-  cardPayments          CardPayment[]     @relation("CardPaymentInitiatedBy")
-  claimedCardPayments   CardPayment[]     @relation("CardPaymentClaimedBy")
-  verifiedCardPayments  CardPayment[]     @relation("CardPaymentVerifiedBy")
-  saleReturnsProcessed  SaleReturn[]      @relation("ReturnProcessedBy")
-  saleReturnsAuthorized SaleReturn[]      @relation("ReturnAuthorizedBy")
-  purchasesCreated      Purchase[]        @relation("PurchaseCreatedBy")
-  purchasesApproved     Purchase[]        @relation("PurchaseApprovedBy")
+  cardPayments          CardPayment[]       @relation("CardPaymentInitiatedBy")
+  claimedCardPayments   CardPayment[]       @relation("CardPaymentClaimedBy")
+  verifiedCardPayments  CardPayment[]       @relation("CardPaymentVerifiedBy")
+  pairedDevices         PaymentDevice[]     @relation("PaymentDevicePairedBy")
+  lastUsedDevices       PaymentDevice[]     @relation("PaymentDeviceLastUser")
+  devicePairingCodes    DevicePairingCode[]
+  saleReturnsProcessed  SaleReturn[]        @relation("ReturnProcessedBy")
+  saleReturnsAuthorized SaleReturn[]        @relation("ReturnAuthorizedBy")
+  purchasesCreated      Purchase[]          @relation("PurchaseCreatedBy")
+  purchasesApproved     Purchase[]          @relation("PurchaseApprovedBy")
   goodsReceipts         GoodsReceipt[]
   purchaseReturns       PurchaseReturn[]
   supplierPayments      SupplierPayment[]
   customerPayments      CustomerPayment[]
-  expensesCreated       Expense[]         @relation("ExpenseCreatedBy")
-  expensesVoided        Expense[]         @relation("ExpenseVoidedBy")
-  cashShifts            CashShift[]       @relation("ShiftCashier")
-  cashShiftsClosed      CashShift[]       @relation("ShiftClosedBy")
+  expensesCreated       Expense[]           @relation("ExpenseCreatedBy")
+  expensesVoided        Expense[]           @relation("ExpenseVoidedBy")
+  cashShifts            CashShift[]         @relation("ShiftCashier")
+  cashShiftsClosed      CashShift[]         @relation("ShiftClosedBy")
   cashTransactions      CashTransaction[]
   invoiceEvents         InvoiceEvent[]
-  productsCreated       Product[]         @relation("ProductCreatedBy")
+  productsCreated       Product[]           @relation("ProductCreatedBy")
   idempotencyKeys       IdempotencyKey[]
 
   @@index([roleId])

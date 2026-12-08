@@ -122,3 +122,99 @@ model CardPaymentEvent {
   @@index([cardPaymentId, createdAt])
   @@map("card_payment_events")
 }
+
+/// A payment terminal: a phone running the tap-to-phone app, paired from
+/// Settings → Terminals. Only paired, active devices may take payments.
+model PaymentDevice {
+  id         String    @id @default(uuid()) @db.Uuid
+  /// Random id the app made on install (sent with every request).
+  deviceId   String    @unique @db.VarChar(100)
+  name       String    @db.VarChar(80)
+  /// The branch whose payments it takes (null = any branch its user can use).
+  branchId   String?   @db.Uuid
+  /// Disabled devices cannot take new payments (e.g. a lost phone).
+  isActive   Boolean   @default(true)
+  pairedById String    @db.Uuid
+  pairedAt   DateTime  @default(now())
+  /// Last heartbeat or request: online when recent.
+  lastSeenAt DateTime?
+  lastUserId String?   @db.Uuid
+  lastIp     String?   @db.VarChar(64)
+  /// Last status the app reported: state, reader readiness, problems, battery…
+  status     Json?
+  model      String?   @db.VarChar(100)
+  osVersion  String?   @db.VarChar(40)
+  appVersion String?   @db.VarChar(40)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+
+  branch   Branch? @relation(fields: [branchId], references: [id], onDelete: SetNull)
+  pairedBy User    @relation("PaymentDevicePairedBy", fields: [pairedById], references: [id], onDelete: Restrict)
+  lastUser User?   @relation("PaymentDeviceLastUser", fields: [lastUserId], references: [id], onDelete: SetNull)
+
+  @@index([branchId])
+  @@map("payment_devices")
+}
+
+/// One-time code shown in Settings → Terminals and typed into the phone app.
+model DevicePairingCode {
+  id             String    @id @default(uuid()) @db.Uuid
+  /// SHA-256 of the code (the code itself is shown once and never stored).
+  codeHash       String    @unique @db.VarChar(64)
+  name           String?   @db.VarChar(80)
+  branchId       String?   @db.Uuid
+  createdById    String    @db.Uuid
+  expiresAt      DateTime
+  usedAt         DateTime?
+  usedByDeviceId String?   @db.VarChar(100)
+  createdAt      DateTime  @default(now())
+
+  branch    Branch? @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  createdBy User    @relation(fields: [createdById], references: [id], onDelete: Cascade)
+
+  @@index([expiresAt])
+  @@map("device_pairing_codes")
+}
+
+/// Card payment settings entered in Settings → Payments (one row, id 1).
+/// When this row exists it replaces the PAYMENT_* / VA_* / TAP_TO_PHONE_MODE
+/// values in .env. Keys for each environment are in PaymentGatewayCredential.
+model PaymentGatewaySettings {
+  id          Int      @id @default(1)
+  /// disabled | mock | visa-acceptance
+  provider    String   @db.VarChar(30)
+  /// sandbox (test mode) | production (real money)
+  environment String   @db.VarChar(20)
+  /// ISO 4217; null = the store's currency setting.
+  currency    String?  @db.VarChar(3)
+  /// disabled | mock | sdk
+  tapMode     String   @default("disabled") @db.VarChar(20)
+  updatedById String?  @db.Uuid
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@map("payment_gateway_settings")
+}
+
+/// Visa Acceptance keys for one environment (sandbox or production). Secret
+/// values are encrypted with SETTINGS_ENCRYPTION_KEY (AES-256-GCM) and are
+/// never returned by the API.
+model PaymentGatewayCredential {
+  /// sandbox | production
+  environment      String    @id @db.VarChar(20)
+  merchantId       String?   @db.VarChar(100)
+  keyId            String?   @db.VarChar(100)
+  secretKeyEnc     String?   @db.Text
+  webhookSecretEnc String?   @db.Text
+  /// Tap to phone: merchant id for the phones (null = merchantId).
+  tapMerchantId    String?   @db.VarChar(100)
+  tapSecretKeyEnc  String?   @db.Text
+  lastTestAt       DateTime?
+  lastTestOk       Boolean?
+  lastTestMessage  String?   @db.VarChar(255)
+  updatedById      String?   @db.Uuid
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  @@map("payment_gateway_credentials")
+}

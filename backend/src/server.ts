@@ -5,10 +5,22 @@ import { logger } from './config/logger.js';
 import { startCardPaymentReconciliationJob } from './jobs/cardPaymentReconciliation.job.js';
 import { startMaintenanceJob } from './jobs/maintenance.job.js';
 import { cardPaymentService } from './services/cardPayment.service.js';
+import {
+  paymentConfig,
+  reloadPaymentConfig,
+  startPaymentConfigRefresh,
+} from './services/payments/paymentConfig.js';
 import { realtime } from './services/realtime.service.js';
 import { getShutdownHooks } from './utils/lifecycle.js';
 
 const SHUTDOWN_TIMEOUT_MS = 10_000;
+
+function describePayments(): string {
+  const c = paymentConfig();
+  const from = c.source === 'database' ? 'Settings → Payments' : '.env';
+  if (c.provider === 'disabled' && c.tapMode === 'disabled') return `disabled (${from})`;
+  return `${c.provider}, tap to phone ${c.tapMode} (${c.environment}, from ${from})`;
+}
 
 function start(): Server {
   const app = createApp();
@@ -17,10 +29,7 @@ function start(): Server {
       url: `http://localhost:${env.PORT}${env.API_PREFIX}`,
       docs: env.SWAGGER_ENABLED ? `http://localhost:${env.PORT}/api/docs` : 'disabled',
       environment: env.NODE_ENV,
-      cardPayments:
-        env.PAYMENT_PROVIDER === 'disabled'
-          ? 'disabled'
-          : `${env.PAYMENT_PROVIDER} (${env.PAYMENT_ENV})`,
+      cardPayments: describePayments(),
     });
     if (isProduction && sampleDataEnabled) {
       logger.warn(
@@ -44,6 +53,14 @@ function start(): Server {
 
   return server;
 }
+
+// Card payment settings saved in the database replace those in .env.
+try {
+  await reloadPaymentConfig();
+} catch (error) {
+  logger.error('Could not load the payment settings; using .env for now', { error });
+}
+startPaymentConfigRefresh();
 
 const server = start();
 realtime.attach(server);

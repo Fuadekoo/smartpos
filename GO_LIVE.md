@@ -1,8 +1,26 @@
 # Card payments: going live
 
 How to move card payments (Visa Acceptance Solutions / Cybersource) from the
-**sandbox** to **production**. No code changes: you only change environment
-variables and point the API at the production database.
+**sandbox** to **production**. No code changes are needed.
+
+**Recommended: Settings → Payments.** An administrator types the test keys and
+the production keys into the web app. Secret keys are encrypted in the database
+with `SETTINGS_ENCRYPTION_KEY` and are never shown again. One switch,
+**Test mode / Production**, chooses which keys are used. It takes effect at
+once, without a restart, and asks for confirmation before going live. Saving
+is refused while a card payment is in progress. **Test connection** checks the
+keys with Visa without moving money. Every change is in the audit log
+(`PAYMENT_SETTINGS_UPDATED`), which records which keys changed but never
+their values. Once settings are saved there, the payment values in `.env`
+are ignored; delete the secret lines from `.env`.
+
+Test payments made before the switch keep their environment. The app never
+voids or refunds them with production keys. Such a payment is flagged *check*
+so a supervisor can refund it in the sandbox Business Center and mark it
+checked.
+
+**Alternatively, `.env`.** Leave Settings → Payments unsaved and use the
+environment variables below.
 
 The API checks the payment settings at startup and refuses to start when they
 are incomplete or inconsistent. For example, it will not start with
@@ -29,7 +47,16 @@ production, or on a database that holds sandbox card payments.
 - [ ] **Production database.** A database separate from the sandbox one, with
       migrations applied (`npm run db:migrate:deploy`) and backups scheduled.
 
-## 1. Swap the environment variables
+## 1. Switch the keys
+
+**In the web app:** Settings → Payments → *Production keys* tab. Enter the
+merchant ID, key ID, secret key and webhook secret (plus the Acceptance Devices
+secret key for phone taps), press **Test connection**, choose **Production**
+and **Save**. The server must have `SETTINGS_ENCRYPTION_KEY` set (32 random
+bytes, base64). Keep a copy somewhere safe: if it changes, the saved keys must
+be entered again.
+
+**Or with environment variables:**
 
 Start from [`backend/.env.production.example`](backend/.env.production.example).
 Compared with the sandbox, these lines change:
@@ -167,8 +194,8 @@ customer taps, and the phone reports the result.
    with `POST /kms/v2/keys-sym-pos`. Use the test portal for the sandbox and the
    production portal for live. **Never commit it, and never put it in the app.**
 
-The server sends the key only to signed-in users with `pos:sell`
-(`GET /payments/device-config`). It is never cached, and each time it is sent,
+The server sends the key only to **paired, active terminals** (see *Phones*
+below) whose user has `pos:sell` (`GET /payments/device-config`). It is never cached, and each time it is sent,
 an audit entry (`TAP_TO_PHONE_KEY_ISSUED`) records the device id. The phone
 stores the key encrypted with an Android Keystore key. To rotate the key: make
 a new one in the Business Center, update `VA_TAP_SECRET_KEY`, restart the API,
@@ -184,6 +211,17 @@ phone* screen and then enrolls the phone with Visa once (`enrollDevice`).
 
 Install the **release** build of the `visa` flavor (see the app's README). The
 Visa SDK ships release builds only, and Play Integrity rejects debuggable apps.
+
+**Connect each phone** in **Settings → Terminals → Connect a terminal**. This
+gives a one-time code that lasts 10 minutes. Type it into the app after signing
+in. Only connected terminals that are turned on can get the key, see payments
+or claim them. The same screen shows each phone's live status: online, offline,
+taking a payment, reader ready, problems, battery and signed-in user. The
+phones send a heartbeat every 20 seconds; a phone not heard from for a minute
+shows as offline. If a phone is lost, **turn it off** or **disconnect** it
+there. It stops taking payments at once, though a payment it already took can
+still report its result. Pairing, changes and disconnections are in the audit
+log (`DEVICE_PAIRED`, `DEVICE_UPDATED`, `DEVICE_UNPAIRED`).
 
 ## 3. Switch to live
 

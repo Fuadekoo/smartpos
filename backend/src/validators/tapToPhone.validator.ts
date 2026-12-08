@@ -108,6 +108,11 @@ export const deviceConfigResponseSchema = z
     currency: z.string(),
     claimMinutes: z.number(),
     resultMinutes: z.number(),
+    terminal: z.object({
+      id: z.uuid(),
+      name: z.string(),
+      branch: z.object({ id: z.uuid(), name: z.string() }).nullable(),
+    }),
   })
   .openapi('TapDeviceConfig');
 

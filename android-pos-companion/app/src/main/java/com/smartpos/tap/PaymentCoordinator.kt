@@ -163,6 +163,9 @@ class PaymentCoordinator(
     }
 
     /** Drops a finished or abandoned payment from the journal (never one awaiting a report). */
+    /** The payment this phone is in the middle of, if any (for the heartbeat). */
+    fun currentPaymentId(): String? = journal.read()?.paymentId
+
     fun forget() {
         val entry = journal.read() ?: return
         check(entry.stage != JournalEntry.Stage.RESULT_READY) { "This result has not reached the server yet" }

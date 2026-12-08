@@ -260,6 +260,17 @@ const envSchema = z
     // A tap payment with no result after this long is flagged for a manual check (minutes).
     TAP_TO_PHONE_RESULT_MINUTES: z.coerce.number().int().min(2).max(1440).default(10),
 
+    // Encrypts secrets saved in the database (payment keys entered in Settings →
+    // Payments). 32 random bytes, base64: node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"
+    // Keep it safe and never change it without re-entering the keys.
+    SETTINGS_ENCRYPTION_KEY: z
+      .string()
+      .refine(
+        (v) => Buffer.from(v, 'base64').length === 32,
+        'Must be 32 random bytes, base64 encoded',
+      )
+      .optional(),
+
     // Seed: demo users + sample catalog. When on, the login page also lists the
     // demo accounts for one-click sign-in. Defaults to on, except in production.
     SEED_SAMPLE_DATA: booleanString.optional(),
@@ -306,7 +317,11 @@ export const ENV_KEYS = Object.keys(envSchema.shape);
 export function withoutBlankPaymentSettings(source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return Object.fromEntries(
     Object.entries(source).filter(
-      ([key, value]) => !(/^(VA|PAYMENT|TAP_TO_PHONE)_/.test(key) && (value ?? '').trim() === ''),
+      ([key, value]) =>
+        !(
+          /^(VA|PAYMENT|TAP_TO_PHONE)_|^SETTINGS_ENCRYPTION_KEY$/.test(key) &&
+          (value ?? '').trim() === ''
+        ),
     ),
   );
 }

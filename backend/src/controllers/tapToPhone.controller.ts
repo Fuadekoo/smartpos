@@ -56,7 +56,10 @@ export const tapToPhoneController = {
     res: Response,
   ) {
     noStore(res);
-    sendSuccess(res, await tapToPhoneService.pending(req.query, requireUser(req)));
+    sendSuccess(
+      res,
+      await tapToPhoneService.pending(req.query, requireUser(req), getRequestContext(req)),
+    );
   },
 
   async claim(

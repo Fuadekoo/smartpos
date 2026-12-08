@@ -20,6 +20,10 @@
  * event trail and the audit log, and a supervisor checks each payment against
  * the Business Center's reports ("Mark as checked", POST /card-payments/:id/verify).
  *
+ * Terminals: only phones paired in Settings → Terminals (and not turned off)
+ * can get the key, list or claim payments (device.service.ts). Reporting a
+ * result is always allowed for the phone that claimed: money may have moved.
+ *
  * Never stored: card numbers, track data, PIN, CVV. Only the last four digits.
  */
 import { randomUUID } from 'node:crypto';
@@ -45,8 +49,10 @@ import type {
 } from '../validators/tapToPhone.validator.js';
 import { AUDIT_ACTIONS, auditService } from './audit.service.js';
 import { buildAuthUser } from './auth.service.js';
+import { deviceService } from './device.service.js';
 import { cardPaymentInternals, toCardPaymentDto } from './cardPayment.service.js';
 import {
+  gatewayEnvironment,
   paymentEnvironment,
   TAP_TO_PHONE_PROVIDER,
   tapToPhoneCredentials,
@@ -65,6 +71,7 @@ const {
   assertCanSee,
   expireTapPayment,
   refundTarget,
+  onCurrentGateway,
   safeLast4,
   truncate,
 } = cardPaymentInternals;
@@ -141,7 +148,8 @@ export const tapToPhoneService = {
    */
   async deviceConfig(deviceId: string, actor: AuthUser, ctx: RequestContext) {
     const mode = requireTapToPhone();
-    const branchId = actor.defaultBranchId ?? actor.branchIds[0] ?? null;
+    const device = await deviceService.requirePaired(deviceId, actor, ctx);
+    const branchId = device.branchId ?? actor.defaultBranchId ?? actor.branchIds[0] ?? null;
     const sdk = mode === 'sdk' ? tapToPhoneCredentials() : null;
     if (mode === 'sdk' && !sdk) {
       // Startup validation normally prevents this.
@@ -153,18 +161,19 @@ export const tapToPhoneService = {
         entityType: 'Device',
         entityId: null,
         branchId,
-        metadata: { deviceId },
+        metadata: { deviceId, terminal: device.name },
       });
     }
     return {
       mode,
-      environment: env.PAYMENT_ENV,
-      testMode: mode === 'mock' || env.PAYMENT_ENV === 'sandbox',
+      environment: gatewayEnvironment(),
+      testMode: mode === 'mock' || gatewayEnvironment() === 'sandbox',
       /** The SDK's ProviderMode: TEST against the sandbox, LIVE in production. */
-      providerMode: env.PAYMENT_ENV === 'production' ? ('LIVE' as const) : ('TEST' as const),
+      providerMode: gatewayEnvironment() === 'production' ? ('LIVE' as const) : ('TEST' as const),
       merchantId: sdk?.merchantId ?? null,
       merchantSecret: sdk?.merchantSecret ?? null,
       currency: await chargeCurrency(branchId),
+      terminal: { id: device.id, name: device.name, branch: device.branch },
       claimMinutes: env.TAP_TO_PHONE_CLAIM_MINUTES,
       resultMinutes: env.TAP_TO_PHONE_RESULT_MINUTES,
     };
@@ -277,10 +286,12 @@ export const tapToPhoneService = {
   },
 
   /** Phone: payments waiting for a tap in the user's branches. */
-  async pending(query: PendingTapPaymentsQuery, actor: AuthUser) {
+  async pending(query: PendingTapPaymentsQuery, actor: AuthUser, ctx: RequestContext) {
     requireTapToPhone();
+    const device = await deviceService.requirePaired(query.deviceId, actor, ctx);
+    // A terminal set to one branch only sees that branch's payments.
     const items = await cardPaymentRepository.findTapPending({
-      branch: branchScope(actor, query.branchId),
+      branch: branchScope(actor, device.branchId ?? query.branchId),
       deviceId: query.deviceId,
       createdAfter: claimWindowStart(),
     });
@@ -296,8 +307,16 @@ export const tapToPhoneService = {
    */
   async claim(id: string, input: ClaimTapPaymentInput, actor: AuthUser, ctx: RequestContext) {
     requireTapToPhone();
+    const device = await deviceService.requirePaired(input.deviceId, actor, ctx);
     let payment = await loadTap(id);
     assertBranchAccess(actor, payment.sale.branchId);
+    if (device.branchId && device.branchId !== payment.sale.branchId) {
+      throw new AppError(
+        409,
+        'WRONG_BRANCH_TERMINAL',
+        `This payment is for another branch; this terminal is set to ${device.branch?.name ?? 'one branch'}`,
+      );
+    }
     if (await expireTapPayment(payment, new Date())) payment = await loadTap(id);
     if (payment.status !== 'PENDING') {
       throw new AppError(409, 'PAYMENT_NOT_PENDING', 'This payment is no longer waiting', {
@@ -517,7 +536,9 @@ export const tapToPhoneService = {
   async verify(id: string, input: VerifyCardPaymentInput, actor: AuthUser, ctx: RequestContext) {
     const payment = await load(id);
     assertBranchAccess(actor, payment.sale.branchId);
-    if (payment.provider !== TAP_TO_PHONE_PROVIDER) {
+    // Checked by hand: tap payments, and web payments made with earlier gateway
+    // settings (test mode before going live), which this gateway cannot reach.
+    if (payment.provider !== TAP_TO_PHONE_PROVIDER && onCurrentGateway(payment)) {
       throw AppError.unprocessable(
         'NOT_TAP_TO_PHONE',
         'Only tap to phone payments are checked by hand; web card payments are checked with the gateway automatically',

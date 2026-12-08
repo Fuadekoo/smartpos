@@ -5,10 +5,13 @@ import android.app.Application
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
+import android.os.BatteryManager
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.smartpos.tap.data.ApiException
 import com.smartpos.tap.data.DeviceConfig
+import com.smartpos.tap.data.Heartbeat
 import com.smartpos.tap.data.NetworkException
 import com.smartpos.tap.data.PaymentStatus
 import com.smartpos.tap.data.SignedInUser
@@ -23,14 +26,19 @@ import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 
 sealed interface Screen {
     data object Loading : Screen
     data class Login(val serverUrl: String, val error: String? = null, val busy: Boolean = false) : Screen
+    /** Connect this phone with a code from Settings → Terminals (web app). */
+    data class Pair(val suggestedName: String, val error: String? = null, val busy: Boolean = false) : Screen
     data class Setup(val problems: List<String>, val canEnroll: Boolean, val message: String? = null) : Screen
     data class Pending(val payments: List<TapCharge>, val offline: Boolean = false, val error: String? = null) : Screen
     data class Working(val text: String) : Screen
@@ -63,6 +71,10 @@ class TapViewModel(app: Application) : AndroidViewModel(app) {
     var reader: CardReader? = null
         private set
     private var poller: Job? = null
+    /** Last eligibility check passed: the reader can take a tap. */
+    private var readerReady = false
+    /** Wakes the heartbeat loop early (the status changed). */
+    private val beatNow = Channel<Unit>(Channel.CONFLATED)
 
     private val connectivity = app.getSystemService(ConnectivityManager::class.java)
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -81,6 +93,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app) {
     init {
         connectivity?.registerDefaultNetworkCallback(networkCallback)
         viewModelScope.launch { start() }
+        startHeartbeat()
     }
 
     override fun onCleared() {
@@ -118,6 +131,98 @@ class TapViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // --- Connecting this phone (Settings → Terminals) ------------------------------
+
+    private fun pairScreen(error: String? = null): Screen.Pair {
+        poller?.cancel()
+        reader = null
+        readerReady = false
+        _config.value = null
+        return Screen.Pair(defaultTerminalName(), error)
+    }
+
+    /** Uses the one-time code from Settings → Terminals → Connect a terminal. */
+    fun pair(code: String, name: String) {
+        val current = _screen.value as? Screen.Pair ?: return
+        _screen.value = current.copy(busy = true, error = null)
+        viewModelScope.launch {
+            try {
+                api.pair(code.trim(), deviceId, name, phoneModel(), Build.VERSION.RELEASE, BuildConfig.VERSION_NAME)
+                loadConfigAndList()
+            } catch (e: Exception) {
+                _screen.value = current.copy(busy = false, error = friendly(e))
+            }
+        }
+    }
+
+    // --- Heartbeat: live status in Settings → Terminals -----------------------------
+
+    private fun startHeartbeat() {
+        viewModelScope.launch {
+            _screen
+                .map { terminalStatus(it, readerReady, coordinator.currentPaymentId()) }
+                .distinctUntilChanged()
+                .collect { beatNow.trySend(Unit) }
+        }
+        viewModelScope.launch {
+            while (isActive) {
+                withTimeoutOrNull(HEARTBEAT_MS) { beatNow.receive() }
+                sendHeartbeat()
+            }
+        }
+    }
+
+    private suspend fun sendHeartbeat() {
+        if (!api.isSignedIn) return
+        val screen = _screen.value
+        val status = terminalStatus(screen, readerReady, coordinator.currentPaymentId()) ?: return
+        val battery = getApplication<Application>().getSystemService(BatteryManager::class.java)
+        try {
+            api.heartbeat(
+                deviceId,
+                Heartbeat(
+                    state = status.state,
+                    paymentId = status.paymentId,
+                    readerReady = status.readerReady,
+                    readerName = reader?.name,
+                    problems = status.problems,
+                    batteryPercent = battery?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 },
+                    charging = battery?.isCharging,
+                    appVersion = BuildConfig.VERSION_NAME,
+                    model = phoneModel(),
+                    osVersion = Build.VERSION.RELEASE,
+                ),
+            )
+        } catch (e: ApiException) {
+            onTerminalRefused(e)
+        } catch (_: Exception) {
+            // Offline: the web app shows this phone as offline; nothing to do here.
+        }
+    }
+
+    /**
+     * The phone was disconnected or turned off in Settings → Terminals. Never
+     * interrupts a payment in progress: its result must still reach the server.
+     */
+    private fun onTerminalRefused(e: ApiException) {
+        if (e.code !in TERMINAL_REFUSALS) return
+        if (coordinator.currentPaymentId() != null) return
+        val screen = _screen.value
+        if (screen !is Screen.Pending && screen !is Screen.Setup && screen !is Screen.Done) return
+        tapApp.store.put(CONFIG_KEY, null)
+        _screen.value = if (e.code == "DEVICE_NOT_PAIRED") pairScreen() else {
+            poller?.cancel()
+            Screen.Problem(friendly(e))
+        }
+    }
+
+    private fun phoneModel(): String {
+        val maker = Build.MANUFACTURER.replaceFirstChar { it.uppercase() }
+        return if (Build.MODEL.startsWith(Build.MANUFACTURER, ignoreCase = true)) Build.MODEL else "$maker ${Build.MODEL}"
+    }
+
+    private fun defaultTerminalName() = phoneModel()
+
     fun signOut() {
         viewModelScope.launch {
             poller?.cancel()
@@ -134,7 +239,8 @@ class TapViewModel(app: Application) : AndroidViewModel(app) {
         val config = try {
             api.deviceConfig(deviceId).also { tapApp.store.put(CONFIG_KEY, encode(it)) }
         } catch (e: ApiException) {
-            _screen.value = Screen.Problem(friendly(e))
+            if (e.code in TERMINAL_REFUSALS) tapApp.store.put(CONFIG_KEY, null)
+            _screen.value = if (e.code == "DEVICE_NOT_PAIRED") pairScreen() else Screen.Problem(friendly(e))
             return
         } catch (_: NetworkException) {
             tapApp.store.get(CONFIG_KEY)?.let(::decode) ?: run {
@@ -163,7 +269,9 @@ class TapViewModel(app: Application) : AndroidViewModel(app) {
     /** Runs the phone checks (and Visa enrollment) before taking real cards. */
     fun checkDevice() {
         val r = reader ?: return
-        when (val e = r.eligibility(getApplication())) {
+        val e = r.eligibility(getApplication())
+        readerReady = e == Eligibility.Ready
+        when (e) {
             Eligibility.Ready -> showPending()
             Eligibility.NeedsEnrollment -> _screen.value = Screen.Setup(emptyList(), canEnroll = true)
             is Eligibility.NotSupported -> _screen.value = Screen.Setup(e.problems, canEnroll = false)
@@ -201,7 +309,12 @@ class TapViewModel(app: Application) : AndroidViewModel(app) {
             } catch (_: NetworkException) {
                 current.copy(offline = true)
             } catch (e: ApiException) {
-                if (e.status == 401) Screen.Login(tapApp.settings.serverUrl, e.message) else current.copy(error = friendly(e))
+                when {
+                    e.status == 401 -> Screen.Login(tapApp.settings.serverUrl, e.message)
+                    e.code == "DEVICE_NOT_PAIRED" -> pairScreen()
+                    e.code in TERMINAL_REFUSALS -> Screen.Problem(friendly(e))
+                    else -> current.copy(error = friendly(e))
+                }
             }
         }
     }
@@ -292,6 +405,7 @@ class TapViewModel(app: Application) : AndroidViewModel(app) {
         .put("mode", c.mode).put("testMode", c.testMode).put("providerMode", c.providerMode)
         .putOpt("merchantId", c.merchantId).putOpt("merchantSecret", c.merchantSecret)
         .put("currency", c.currency).put("claimMinutes", c.claimMinutes).put("resultMinutes", c.resultMinutes)
+        .putOpt("terminalName", c.terminalName).putOpt("terminalBranch", c.terminalBranch)
         .toString()
 
     private fun decode(s: String): DeviceConfig? = try {
@@ -305,6 +419,8 @@ class TapViewModel(app: Application) : AndroidViewModel(app) {
             currency = o.getString("currency"),
             claimMinutes = o.getInt("claimMinutes"),
             resultMinutes = o.getInt("resultMinutes"),
+            terminalName = o.optString("terminalName").ifEmpty { null },
+            terminalBranch = o.optString("terminalBranch").ifEmpty { null },
         )
     } catch (_: Exception) {
         null
@@ -313,5 +429,8 @@ class TapViewModel(app: Application) : AndroidViewModel(app) {
     private companion object {
         /** Device settings incl. the Visa secret key: encrypted with the Keystore. */
         const val CONFIG_KEY = "device_config"
+        const val HEARTBEAT_MS = 20_000L
+        /** The server refuses this phone as a terminal (see device.service.ts). */
+        val TERMINAL_REFUSALS = setOf("DEVICE_NOT_PAIRED", "DEVICE_DISABLED", "BRANCH_ACCESS_DENIED")
     }
 }

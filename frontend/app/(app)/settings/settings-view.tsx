@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import {
   Building2,
+  CreditCard,
   Gift,
   Info,
   type LucideIcon,
@@ -12,6 +13,7 @@ import {
   ShieldCheck,
   ShoppingCart,
   SlidersHorizontal,
+  Smartphone,
   UserRound,
 } from "lucide-react";
 import { useMemo } from "react";
@@ -22,6 +24,8 @@ import {
 } from "@/components/account/account-sections";
 import { AppearanceSettings } from "@/components/admin/appearance-settings";
 import { LogoSettings } from "@/components/admin/logo-settings";
+import { TerminalSettings } from "@/components/devices/terminal-settings";
+import { PaymentSettingsPanel } from "@/components/payments/payment-settings";
 import { PrinterSettings } from "@/components/printer/printer-settings";
 import { SETTING_SECTIONS } from "@/components/admin/settings-config";
 import { SettingsSectionCard } from "@/components/admin/settings-section";
@@ -50,6 +54,8 @@ interface Tab {
   icon: LucideIcon;
   /** Business setting sections (settings-config ids) shown in this tab. */
   sections?: string[];
+  /** Only for users who can change settings. */
+  manageOnly?: boolean;
 }
 
 /** Personal tabs first (like an account page), then the store's business settings. */
@@ -63,6 +69,8 @@ const TABS: Tab[] = [
   { id: "sales", label: "Sales & POS", icon: ShoppingCart, sections: ["pos", "sales"] },
   { id: "receipts", label: "Receipts", icon: Receipt, sections: ["receipts"] },
   { id: "loyalty", label: "Loyalty", icon: Gift, sections: ["loyalty"] },
+  { id: "payments", label: "Payments", icon: CreditCard, manageOnly: true },
+  { id: "terminals", label: "Terminals", icon: Smartphone },
 ];
 
 export function SettingsView() {
@@ -70,8 +78,9 @@ export function SettingsView() {
   const canManage = usePermission("settings:manage");
   const { branches } = useActiveBranch();
 
+  const tabs = TABS.filter((t) => !t.manageOnly || canManage);
   const requestedTab = url.get("tab");
-  const tab = TABS.find((t) => t.id === requestedTab) ?? TABS[0]!;
+  const tab = tabs.find((t) => t.id === requestedTab) ?? tabs[0]!;
 
   const settings = useQuery({ queryKey: ["settings"], queryFn: settingsApi.list });
   const byKey = useMemo(
@@ -129,7 +138,7 @@ export function SettingsView() {
       >
         <div className="-mx-4 overflow-x-auto px-4 pb-1 md:mx-0 md:px-0">
           <TabsList className="h-10 w-max p-1">
-            {TABS.map((t) => (
+            {tabs.map((t) => (
               <TabsTrigger key={t.id} value={t.id} className="px-3">
                 <t.icon aria-hidden="true" />
                 {t.label}
@@ -150,6 +159,14 @@ export function SettingsView() {
           </TabsContent>
           <TabsContent value="printer">
             <PrinterSettings />
+          </TabsContent>
+          {canManage && (
+            <TabsContent value="payments">
+              {tab.id === "payments" && <PaymentSettingsPanel />}
+            </TabsContent>
+          )}
+          <TabsContent value="terminals">
+            {tab.id === "terminals" && <TerminalSettings canManage={canManage} />}
           </TabsContent>
 
           {tab.id === "appearance" || tab.sections ? (
